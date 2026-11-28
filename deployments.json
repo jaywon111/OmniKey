@@ -1,0 +1,20 @@
+{
+  "protocol": "OmniKey",
+  "updatedAt": "2026-11-27T19:04:34.145Z",
+  "deployer": "0x6126201927d732fcE6B66D47949646FE522A5c22",
+  "baseSepolia": {
+    "chainId": 84532,
+    "vaultContract": "OmniLegacyVault",
+    "vaultAddress": "0x0f193B7DAbBF55229742a422f5e9Ab2256cFBF11",
+    "deployTxHash": "0x802689f4a861c171f692c230dbe791a360bcdc65f5b6244555a5ebb4705444ad",
+    "callbackProxy": "0x6126201927d732fcE6B66D47949646FE522A5c22",
+    "authorizedReactive": "0x862f66156fD14696059A9558d3d8331577DBcF28"
+  },
+  "reactiveLasna": {
+    "chainId": 5318007,
+    "reactiveContract": "OmniLegacyReactive",
+    "reactiveAddress": "0x862f66156fD14696059A9558d3d8331577DBcF28",
+    "deployTxHash": "0xc17bdcb7b71d076fd982d1521200fdff1b88fa3f33d3cd05ea18cb21457346a0",
+    "fundedLReact": "0.05"
+  }
+}
