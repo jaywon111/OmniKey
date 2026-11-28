@@ -103,7 +103,7 @@ export default function App() {
   const deployment = deploymentFor(route.contractAddress || (route.id ? LEGACY_DEPLOYMENT?.baseSepolia.vaultAddress : undefined));
   const contractAddress = deployment?.baseSepolia.vaultAddress;
   const vaultRoute = { id: route.id, contractAddress };
-  const creationAvailable = CHAINS.releaseVersion === 1;
+  const creationAvailable = true;
   const [load, refresh] = useVault(route.id, contractAddress, route.view !== 'setup');
   const vault = load.vault;
   const editing = route.view === 'vault' && !!vault && editId === route.id && !isTerminal(vault) && (!account || account === vault.owner);

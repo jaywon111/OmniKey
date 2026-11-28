@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { Interface, JsonRpcSigner, ZeroAddress, ZeroHash, toQuantity } from "ethers";
 import { CHAINS, REACTIVE_ABI, VAULT_ABI } from "../src/config.js";
+import { LEGACY_WATCHER_READ_ABI } from "../src/config.js";
 import {
   creationFromReceipt, describeTransactionError, getVaultSigner, getWalletProvider, mintedTickets, readTicket,
   readVault, readWalletChainId, readWatcher, requireToken, submitVaultCreation, switchVaultNetwork, toUserError,
@@ -13,6 +14,7 @@ const BASE = CHAINS.baseSepolia;
 const LASNA = CHAINS.reactiveLasna;
 const VAULT = new Interface(VAULT_ABI);
 const REACTIVE = new Interface(REACTIVE_ABI);
+const LEGACY_WATCHER = new Interface(LEGACY_WATCHER_READ_ABI);
 const OWNER = "0x1111111111111111111111111111111111111111";
 const HEIR = "0x2222222222222222222222222222222222222222";
 const OTHER = "0x3333333333333333333333333333333333333333";
@@ -97,13 +99,18 @@ function lasnaRpc(payload) {
       const [{ to, data }, blockTag] = payload.params;
       assert.equal(to.toLowerCase(), LASNA.reactiveAddress.toLowerCase());
       assert.equal(blockTag, BLOCK);
-      const { name } = REACTIVE.parseTransaction({ data });
+      const iface = LEGACY_WATCHER.fragments.some((f) => f.type === "function" && data.startsWith(LEGACY_WATCHER.getFunction(f.name).selector))
+        ? LEGACY_WATCHER
+        : REACTIVE;
+      const { name } = iface.parseTransaction({ data });
       const values = {
         originChainId: [BASE.chainId], destinationChainId: [BASE.chainId],
         vaultContract: [BASE.vaultAddress], callbackRecipient: [BASE.vaultAddress], callbackGasLimit: [500_000],
-        monitoredVaults: [0, 0, 0, false, false, false],
+        monitoredVaults: iface === LEGACY_WATCHER
+          ? [0, 0, 0, false, false, false]
+          : [0, 0, 0, 0, false, false, false],
       };
-      return result(REACTIVE, name, values[name]);
+      return result(iface, name, values[name]);
     }
     default: throw new Error(`Unexpected Lasna method: ${payload.method}`);
   }
@@ -671,7 +678,7 @@ test("write errors decode typed Vault errors and Solidity panic codes but redact
   assert.match(detail, /Panic\(uint256 0x11\).*overflowed or underflowed/);
   assert.ok(!detail.includes(panic));
   assert.match(describeTransactionError({ data: VAULT.encodeErrorResult("InsufficientFunds", [5n, 2n]) }),
-    /InsufficientFunds\(uint256 required_ = 5, uint256 available_ = 2\)/);
+    /InsufficientFunds\(uint256 required = 5, uint256 available = 2\)/);
 
   const phrase = "mock sensitive diagnostic phrase";
   const data = `0x${"a1".repeat(2_000)}`;
