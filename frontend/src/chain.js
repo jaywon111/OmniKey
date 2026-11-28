@@ -707,7 +707,8 @@ export async function submitVaultCreation(signer, fields) {
         return null; // A successful static call may establish contract availability instead.
       }),
     creationRead(signer, "eth_getBalance", [rpcTx.from, "latest"], () => signer.provider.getBalance(from))
-      .then((balance) => getUint(balance)).catch((error) => { throw preflightError(error, "VAULT_BALANCE_UNAVAILABLE"); }),
+      .then((balance) => getUint(balance))
+      .catch(async (error) => { try { return getUint(await deadline(() => signer.provider.getBalance(from))); } catch { throw preflightError(error, "VAULT_BALANCE_UNAVAILABLE"); } }),
   ]);
   if (hasVaultCode === false) throw new ChainError("VAULT_NOT_DEPLOYED");
   if (balance < value) throw new ChainError("INSUFFICIENT_FUNDS");
