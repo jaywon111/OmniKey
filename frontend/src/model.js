@@ -79,8 +79,10 @@ export function parseEth(value) {
   const text = String(value).trim();
   if (!text) return 0n;
   if (/^(?:\d{1,78}(?:\.\d{0,18})?|\.\d{1,18})$/.test(text)) {
-    const wei = parseEther(text);
-    if (wei <= uintMax) return wei;
+    try {
+      const wei = parseEther(text);
+      if (wei <= uintMax) return wei;
+    } catch { /* Replace numeric parser details with the field error below. */ }
   }
   throw new Error('Enter a valid ETH amount with up to 18 decimal places.');
 }
@@ -135,7 +137,7 @@ export function isTerminal(vault) {
   return vault.status === 3 || vault.status === 4;
 }
 
-export const VIEWS = ['vault', 'setup', 'simulator', 'beneficiary'];
+export const VIEWS = ['vault', 'setup', 'beneficiary'];
 
 export function readRoute(location) {
   const params = new URLSearchParams(location.search);
@@ -146,14 +148,20 @@ export function readRoute(location) {
   const personText = params.get('person');
   const person = personText !== null && /^\d{1,2}$/.test(personText) && Number(personText) < MAX_BENEFICIARIES
     ? Number(personText) : null;
-  return { view: VIEWS.includes(view) ? view : 'vault', id, person, ticket };
+  // Old simulator links still land on a timeline, now alongside the plan.
+  const current = VIEWS.includes(view) ? view : view === 'simulator' && !id ? 'setup' : 'vault';
+  const contractAddress = params.get('contract');
+  return { view: current, id, person, ticket, ...(contractAddress ? { contractAddress } : {}) };
 }
 
-export function routeUrl(location, { view = 'vault', id = '', person = null, ticket = '' }) {
+export function routeUrl(location, { view = 'vault', id = '', person = null, ticket = '', contractAddress = '' }) {
   const url = new URL(location.origin);
   url.pathname = location.pathname;
   if (view !== 'vault') url.searchParams.set('view', view);
-  if (id) url.searchParams.set('vault', id);
+  if (id) {
+    url.searchParams.set('vault', id);
+    if (contractAddress) url.searchParams.set('contract', contractAddress);
+  }
   if (view === 'beneficiary' && id) {
     if (person !== null) url.searchParams.set('person', String(person));
     if (ticket) url.searchParams.set('ticket', String(ticket));

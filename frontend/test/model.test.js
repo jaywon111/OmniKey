@@ -38,6 +38,11 @@ test('wei payouts floor per person and return the exact remainder', () => {
   assert.throws(() => parseEth('0.0000000000000000001'), /decimal places/);
 });
 
+test('older Simulator links land on the inline timelines instead of a fourth view', () => {
+  assert.equal(readRoute(new URL('https://example.test/?view=simulator')).view, 'setup');
+  assert.equal(readRoute(new URL('https://example.test/?view=simulator&vault=8')).view, 'vault');
+});
+
 test('share links use only public routing fields and preserve the hosted path', () => {
   const location = new URL('https://example.test/pocket/app/?private=junk#private-suffix');
   const route = { view: 'beneficiary', id: '21', person: 1, ticket: '305', passphrase: 'not-for-sharing', shards: ['not-for-sharing'] };

@@ -5,9 +5,9 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/token/ERC721/ERC721.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
-import "../lib/reactive-lib-omni/src/base/AbstractCallback.sol";
+import "../lib/reactive-lib-omni/src/interfaces/IPayer.sol";
 
-contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
+contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
     uint256 public constant BPS_DENOMINATOR = 10_000;
@@ -16,6 +16,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
     uint256 public constant MIN_INTERVAL_SECONDS = 60;
     uint256 public constant MAX_INTERVAL_SECONDS = 3650 days;
     uint256 public constant MAX_GRACE_SECONDS = 365 days;
+    uint64 public constant SETTLEMENT_RETRY_SECONDS = 30;
 
     enum VaultStatus {
         Active,
@@ -45,7 +46,10 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         bool exists;
     }
 
+    address public immutable _SERVICE_PROVIDER;
+    address public immutable reactiveAdmin;
     address public authorizedReactive;
+    uint256 public callbackFeeBalance;
     uint256 public nextVaultId = 1;
     uint256 public nextTicketId = 1;
 
@@ -56,8 +60,19 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
     mapping(uint256 => mapping(address => uint256)) public vaultEthBalance;
     mapping(uint256 => mapping(address => uint256)) public vaultTokenBalance;
     mapping(uint256 => bool) public settlementRequested;
+    mapping(uint256 => uint64) public settlementRequestedAt;
+    mapping(uint256 => uint64) public timerVersion;
     mapping(uint256 => uint256) public ticketToVault;
 
+    // Complete Base-side clock; Reactive logs do not include the origin timestamp.
+    event VaultTimerSynced(
+        uint256 indexed vaultId,
+        uint64 intervalSeconds,
+        uint64 graceSeconds,
+        uint64 lastActiveAt,
+        uint64 timerVersion,
+        bool warningRecorded
+    );
     event AuthorizedReactiveUpdated(address indexed previousReactive, address indexed newReactive);
     event VaultCreated(
         uint256 indexed vaultId,
@@ -76,7 +91,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
     );
     event HeartbeatPinged(uint256 indexed vaultId, address indexed actor, uint64 newLastActiveAt);
     event TimerWarning80(uint256 indexed vaultId, uint64 lastActiveAt, uint64 warningTimestamp);
-    event SettlementRequested(uint256 indexed vaultId, address indexed requestedBy, uint64 requestedAt);
+    event SettlementRequested(uint256 indexed vaultId, address indexed requestedBy, uint64 requestedAt, uint64 timerVersion);
     event VaultUnlocked(uint256 indexed vaultId, address indexed reactiveCaller, uint64 unlockedAt);
     event VaultDistributed(uint256 indexed vaultId, uint256 totalEthDistributed);
     event VaultClosed(uint256 indexed vaultId, address indexed owner, uint256 refundedEth);
@@ -92,6 +107,15 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
     error DeadlineNotReached();
     error SoulboundTransferBlocked();
     error ZeroAddress();
+    error InvalidCallbackProxy();
+    error NotReactiveAdmin();
+    error CallbackNotAuthorized(address sender, address expectedSender);
+    error NotAuthorized(address sender, address provider);
+    error InsufficientFunds(uint256 required, uint256 available);
+    error TransferFailed();
+    error StaleTimerVersion();
+    error SettlementNotRequested();
+    error SettlementRetryTooSoon(uint256 availableAt);
 
     modifier onlyVaultOwner(uint256 vaultId) {
         VaultConfig storage v = _vaults[vaultId];
@@ -100,26 +124,47 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         _;
     }
 
+    modifier onlyServiceProvider() {
+        if (msg.sender != _SERVICE_PROVIDER) revert NotAuthorized(msg.sender, _SERVICE_PROVIDER);
+        _;
+    }
+
     modifier onlyAuthenticatedReactiveCallback(address rnkSender) {
-        if (msg.sender != address(_SERVICE_PROVIDER)) revert("Unauthorized callback proxy");
-        _onlyCallbackSender(rnkSender);
+        if (authorizedReactive == address(0) || rnkSender != authorizedReactive) {
+            revert CallbackNotAuthorized(rnkSender, authorizedReactive);
+        }
         _;
     }
 
     constructor(address callbackProxy_, address initialReactive_)
         ERC721("OmniKey Soulbound Claim Pass", "OMNISBT")
-        AbstractCallback(IPayable(payable(callbackProxy_)), initialReactive_)
     {
+        if (callbackProxy_.code.length == 0) revert InvalidCallbackProxy();
+        _SERVICE_PROVIDER = callbackProxy_;
+        reactiveAdmin = msg.sender;
         authorizedReactive = initialReactive_;
     }
 
     function setAuthorizedReactive(address newReactive_) external {
-        if (authorizedReactive != address(0) && msg.sender != authorizedReactive) {
-            if (msg.sender != address(_SERVICE_PROVIDER)) revert NotAuthorizedReactive();
-        }
+        if (msg.sender != reactiveAdmin) revert NotReactiveAdmin();
+        if (newReactive_ == address(0)) revert ZeroAddress();
         address prev = authorizedReactive;
         authorizedReactive = newReactive_;
         emit AuthorizedReactiveUpdated(prev, newReactive_);
+    }
+
+    // Direct funding and proxy reserves pay for callbacks, never user escrow.
+    receive() external payable override {
+        callbackFeeBalance += msg.value;
+    }
+
+    function pay(uint256 amount_) external override onlyServiceProvider {
+        uint256 available = callbackFeeBalance;
+        if (amount_ > available) revert InsufficientFunds(amount_, available);
+        if (amount_ == 0) return;
+        callbackFeeBalance = available - amount_;
+        (bool success,) = payable(msg.sender).call{value: amount_}("");
+        if (!success) revert TransferFailed();
     }
 
     function createVault(
@@ -132,7 +177,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         uint16[] calldata shareBps_,
         bytes[] calldata encryptedShards_,
         address[] calldata tokensToList_
-    ) external payable returns (uint256 vaultId) {
+    ) external payable nonReentrant returns (uint256 vaultId) {
         if (
             intervalSeconds_ < MIN_INTERVAL_SECONDS ||
             intervalSeconds_ > MAX_INTERVAL_SECONDS ||
@@ -167,6 +212,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         }
 
         emit VaultCreated(vaultId, msg.sender, intervalSeconds_, graceSeconds_, accounts_.length, passphraseHash_);
+        _restartTimer(vaultId, _vaults[vaultId]);
     }
 
     function updateVaultConfig(
@@ -179,7 +225,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         address[] calldata accounts_,
         uint16[] calldata shareBps_,
         bytes[] calldata encryptedShards_
-    ) external onlyVaultOwner(vaultId) {
+    ) external nonReentrant onlyVaultOwner(vaultId) {
         VaultConfig storage v = _vaults[vaultId];
         if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) {
             revert VaultInactive();
@@ -208,17 +254,14 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         }
         v.encryptedNote = encryptedNote_;
         v.sweepAllApproved = sweepAllApproved_;
-        settlementRequested[vaultId] = false;
-        if (v.status == VaultStatus.Unlockable) {
-            v.status = VaultStatus.Active;
-        }
-
         emit VaultUpdated(vaultId, intervalSeconds_, graceSeconds_, v.passphraseHash, sweepAllApproved_);
+        _restartTimer(vaultId, v);
     }
 
     function depositAssets(uint256 vaultId, address[] calldata tokens_, uint256[] calldata amounts_)
         external
         payable
+        nonReentrant
     {
         VaultConfig storage v = _vaults[vaultId];
         if (!v.exists) revert VaultNotFound();
@@ -246,57 +289,64 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         emit AssetsDeposited(vaultId, msg.sender, msg.value, tokens_.length);
     }
 
-    function ping(uint256 vaultId) external onlyVaultOwner(vaultId) {
+    function ping(uint256 vaultId) external nonReentrant onlyVaultOwner(vaultId) {
         VaultConfig storage v = _vaults[vaultId];
-        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) {
-            revert VaultInactive();
-        }
+        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
         uint64 nowTs = uint64(block.timestamp);
         v.lastActiveAt = nowTs;
-        v.status = VaultStatus.Active;
-        settlementRequested[vaultId] = false;
         emit HeartbeatPinged(vaultId, msg.sender, nowTs);
+        _restartTimer(vaultId, v);
     }
 
-    function requestSettlement(uint256 vaultId) external {
+    /// @notice Republish the current clock after a watcher replacement. Does not check in or change the plan.
+    function syncVaultTimer(uint256 vaultId) external nonReentrant onlyVaultOwner(vaultId) {
+        VaultConfig storage v = _vaults[vaultId];
+        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
+        _emitTimer(vaultId, v);
+    }
+
+    function requestSettlement(uint256 vaultId) external nonReentrant {
         VaultConfig storage v = _vaults[vaultId];
         if (!v.exists) revert VaultNotFound();
-        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) {
-            revert VaultInactive();
-        }
-        uint256 unlockTime = uint256(v.lastActiveAt) + uint256(v.intervalSeconds) + uint256(v.graceSeconds);
-        if (block.timestamp < unlockTime) revert DeadlineNotReached();
+        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
+        if (block.timestamp < _releaseAt(v)) revert DeadlineNotReached();
 
+        if (settlementRequested[vaultId]) {
+            uint256 nextRetry = uint256(settlementRequestedAt[vaultId]) + SETTLEMENT_RETRY_SECONDS;
+            if (block.timestamp < nextRetry) revert SettlementRetryTooSoon(nextRetry);
+        }
+        uint64 requestedAt = uint64(block.timestamp);
         settlementRequested[vaultId] = true;
-        emit SettlementRequested(vaultId, msg.sender, uint64(block.timestamp));
+        settlementRequestedAt[vaultId] = requestedAt;
+        emit SettlementRequested(vaultId, msg.sender, requestedAt, timerVersion[vaultId]);
     }
 
-    function onFlagWarning80(address rnkSender, uint256 vaultId)
+    function onFlagWarning80(address rnkSender, uint256 vaultId, uint64 expectedTimerVersion)
         external
+        onlyServiceProvider
         onlyAuthenticatedReactiveCallback(rnkSender)
     {
         VaultConfig storage v = _vaults[vaultId];
-        if (!v.exists || v.status != VaultStatus.Active) return;
-        uint256 elapsed = block.timestamp > v.lastActiveAt ? block.timestamp - v.lastActiveAt : 0;
-        if (elapsed * 100 >= uint256(v.intervalSeconds) * 80) {
+        if (!v.exists || v.status != VaultStatus.Active || timerVersion[vaultId] != expectedTimerVersion) return;
+        uint256 elapsed = block.timestamp - v.lastActiveAt;
+        if (elapsed * 100 >= uint256(v.intervalSeconds) * 80 && block.timestamp < _releaseAt(v)) {
             v.status = VaultStatus.Warning80;
             emit TimerWarning80(vaultId, v.lastActiveAt, uint64(block.timestamp));
         }
     }
 
-    function onExecuteDistribution(address rnkSender, uint256 vaultId)
+    function onExecuteDistribution(address rnkSender, uint256 vaultId, uint64 expectedTimerVersion)
         external
         nonReentrant
+        onlyServiceProvider
         onlyAuthenticatedReactiveCallback(rnkSender)
     {
         VaultConfig storage v = _vaults[vaultId];
         if (!v.exists) revert VaultNotFound();
-        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) {
-            revert VaultInactive();
-        }
-
-        uint256 unlockTime = uint256(v.lastActiveAt) + uint256(v.intervalSeconds) + uint256(v.graceSeconds);
-        if (block.timestamp < unlockTime) revert DeadlineNotReached();
+        if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
+        if (timerVersion[vaultId] != expectedTimerVersion) revert StaleTimerVersion();
+        if (!settlementRequested[vaultId]) revert SettlementNotRequested();
+        if (block.timestamp < _releaseAt(v)) revert DeadlineNotReached();
 
         v.status = VaultStatus.Unlockable;
         emit VaultUnlocked(vaultId, rnkSender, uint64(block.timestamp));
@@ -348,6 +398,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         }
 
         v.status = VaultStatus.Distributed;
+        _clearSettlement(vaultId);
         emit VaultDistributed(vaultId, distributedEth);
     }
 
@@ -357,6 +408,7 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
             revert VaultInactive();
         }
         v.status = VaultStatus.Closed;
+        _clearSettlement(vaultId);
 
         uint256 refundEth = vaultEthBalance[vaultId][msg.sender];
         vaultEthBalance[vaultId][msg.sender] = 0;
@@ -376,6 +428,29 @@ contract OmniLegacyVault is ERC721, AbstractCallback, ReentrancyGuard {
         }
 
         emit VaultClosed(vaultId, msg.sender, refundEth);
+    }
+
+    function _releaseAt(VaultConfig storage v) private view returns (uint256) {
+        return uint256(v.lastActiveAt) + v.intervalSeconds + v.graceSeconds;
+    }
+
+    function _clearSettlement(uint256 vaultId) private {
+        delete settlementRequested[vaultId];
+        delete settlementRequestedAt[vaultId];
+    }
+
+    function _restartTimer(uint256 vaultId, VaultConfig storage v) private {
+        ++timerVersion[vaultId];
+        v.status = VaultStatus.Active;
+        _clearSettlement(vaultId);
+        _emitTimer(vaultId, v);
+    }
+
+    function _emitTimer(uint256 vaultId, VaultConfig storage v) private {
+        emit VaultTimerSynced(
+            vaultId, v.intervalSeconds, v.graceSeconds, v.lastActiveAt, timerVersion[vaultId],
+            v.status == VaultStatus.Warning80
+        );
     }
 
     function verifyPassphrase(uint256 vaultId, string calldata passphrase) external view returns (bool) {

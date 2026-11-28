@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reviewDraft } from '../src/draft.js';
+import { Interface, keccak256, toUtf8Bytes, ZeroHash } from 'ethers';
+import { VAULT_ABI } from '../src/config.js';
+import { passphraseHash, passphraseWords, reviewDraft, suggestedThreshold, toggleQuickTiming } from '../src/draft.js';
 import { beneficiaryHandoff } from '../src/handoff.js';
 import { QUICK_TIMING, STANDARD_TIMING, parseEth } from '../src/model.js';
 
@@ -21,6 +23,41 @@ test('setup review uses the same exact fields for display and submission', () =>
   assert.deepEqual(result.fields, { interval: 60, grace: 30, accounts: [beneficiary], shares: [10_000], value: result.deposit, listedTokens: [] });
 });
 
+test('the Quick Test toggle restores the exact timing it replaced', () => {
+  const timing = { interval: '5', intervalUnit: 'hours', grace: '10', graceUnit: 'minutes' };
+  const original = { timing, beforeQuick: null };
+  const quick = toggleQuickTiming(original);
+  assert.deepEqual(reviewDraft({ ...draft, timing: quick.timing }).clock, { interval: 60, grace: 30 });
+  assert.deepEqual(toggleQuickTiming(quick), original);
+});
+
+test('three short words are enough, and create hashes precisely the trimmed UTF-8 phrase', () => {
+  const input = '  a  b ç  ';
+  assert.equal(passphraseWords(input), 3);
+  const accepted = reviewDraft({ ...draft, phrase: input });
+  assert.equal(accepted.phraseReady, true);
+  assert.ok(accepted.fields);
+  assert.equal(Object.hasOwn(accepted.fields, 'phrase'), false);
+  assert.equal(reviewDraft({ ...draft, phrase: 'longer words' }).phraseReady, false);
+  assert.equal(reviewDraft({ ...draft, phrase: `${'a'.repeat(300)} b c` }).phraseReady, true);
+  assert.equal(passphraseHash('   '), ZeroHash);
+  const abi = new Interface(VAULT_ABI);
+  const data = abi.encodeFunctionData('createVault', [60, 30, passphraseHash(input), '0x', false, [beneficiary], [10_000], ['0x'], []]);
+  assert.equal(abi.decodeFunctionData('createVault', data).passphraseHash_, keccak256(toUtf8Bytes('a  b ç')));
+});
+
+test('private cards suggest a threshold from the recipients and need one saved key per distinct wallet', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 20].map(suggestedThreshold), [0, 2, 2, 2, 3, 10]);
+  const people = [beneficiary, '0x2222222222222222222222222222222222222222', '0x3333333333333333333333333333333333333333']
+    .map((account, i) => ({ account, share: i ? '33.33' : '33.34' }));
+  const split = { ...draft, noteChoice: 'shards', note: 'A private note', beneficiaries: people, sharesSaved: true };
+  assert.match(reviewDraft({ ...split, prepared: { shares: ['one', 'two'] } }).issue.text, /recovery cards/);
+  const prepared = { shares: ['one', 'two', 'three'] };
+  assert.match(reviewDraft({ ...split, prepared, sharesSaved: false }).issue.text, /saved each share/);
+  assert.match(reviewDraft({ ...split, prepared, beneficiaries: [...people.slice(0, 2), { ...people[2], account: beneficiary }] }).issue.text, /different receiving wallet/);
+  assert.equal(reviewDraft({ ...split, prepared }).issue, undefined);
+});
+
 test('a total of 100% does not hide invalid individual shares or missing recovery settings', () => {
   const badShares = reviewDraft({ ...draft, beneficiaries: [...draft.beneficiaries, { account: beneficiary, share: '0' }] });
   assert.equal(badShares.shareTotal, 10_000);
@@ -29,7 +66,7 @@ test('a total of 100% does not hide invalid individual shares or missing recover
   assert.equal(badShares.fields, null);
   assert.equal(reviewDraft({ ...draft, deposit: '-1' }).issue.section, 'deposit');
   assert.equal(reviewDraft({ ...draft, phrase: '' }).issue.section, 'recovery');
-  assert.equal(reviewDraft({ ...draft, noteChoice: 'shards', note: 'Private note' }).issue.section, 'recovery');
+  assert.equal(reviewDraft({ ...draft, noteChoice: 'shards', note: 'Private note' }).issue.section, 'note');
 });
 
 test('token address feedback points to the correct line after blank lines and commas', () => {

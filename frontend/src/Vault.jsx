@@ -1,10 +1,14 @@
 import React, { useEffect, useId, useState } from 'react';
 import { parseUnits } from 'ethers';
-import { CHAINS } from './config';
+import { deploymentFor } from './config.js';
 import { readWatcher, requireToken, toUserError } from './chain';
-import { UserInputError, durationText, ethText, horizon, isTerminal, parseEth, percent, VAULT_STATUSES, walletAddress } from './model';
+import { STANDARD_TIMING, UserInputError, durationText, ethText, isTerminal, parseEth, percent, validateTiming, VAULT_STATUSES, walletAddress } from './model';
+import { vaultReleaseState } from './release.js';
 import { Button, Disclosure, FactList, Icon, InlineMessage, SectionHeader, SignalPlot, Time, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
+import TimelinePreview from './TimelinePreview';
+
+const exampleClock = validateTiming(STANDARD_TIMING);
 
 export function VaultReadState({ load, refresh }) {
   if (load.kind === 'loading') return <InlineMessage kind="loading">Opening the vault…</InlineMessage>;
@@ -13,41 +17,66 @@ export function VaultReadState({ load, refresh }) {
   return null;
 }
 
-export function TimeGuide({ onSimulate }) {
-  return <section className="time-guide" aria-labelledby="guide-heading">
-    <div className="section-heading"><div><h2 id="guide-heading">If you miss a check-in</h2><p>As long as your vault is open and funds haven’t been released, you can check in to restart the clock.</p></div><Button className="text-link" variant="quiet" trailing="arrow" onClick={onSimulate}>Try the simulator</Button></div>
-    <ol className="guide-steps">
-      <li><span className="step-marker">AT 80%</span><h3>Warning point</h3><p>The timer reaches its warning threshold. This watcher checks for a warning when someone requests release, not on a reminder schedule.</p></li>
-      <li><span className="step-marker">WHEN A CHECK-IN IS DUE</span><h3>Grace buffer</h3><p>If you’ve set a buffer, it gives you extra time to check in before anyone can request release.</p></li>
-      <li><span className="step-marker">AFTER THE BUFFER</span><h3>Request & release</h3><p>Anyone can request release on Base Sepolia. For vaults it tracks, the Reactive Lasna watcher can respond. Funds move only if its authorized callback completes.</p></li>
-    </ol>
-  </section>;
+export function baseClockFacts(vault, release = vaultReleaseState(vault)) {
+  return [
+    ['Last check-in', <Time seconds={vault.lastActiveAt}/>],
+    ['Latest Base block', <Time seconds={vault.blockTime}/>],
+    ...(!isTerminal(vault) ? [['80% warning', release.warningRecorded ? 'Recorded on Base' : 'Not recorded on Base']] : []),
+  ];
 }
 
-function VaultHero({ vault, account, locked, onSetup, onCheckIn }) {
+export function ReleaseControl({ vault, release, locked, runTx, refresh, primary = false }) {
+  const { kind, times, canRequest } = release;
+  if (kind === 'grace' || kind === 'waiting') return <p>Anyone can request release from <Time seconds={times.eligible}/> if the owner hasn’t checked in.</p>;
+  if (kind !== 'pending' && kind !== 'eligible') return null;
+
+  const pending = kind === 'pending';
+  const request = () => {
+    if (locked || !canRequest) return;
+    return runTx({
+      action: 'requestSettlement',
+      send: (_signer, contract) => contract.requestSettlement(vault.id),
+      success: 'Release request confirmed on Base. This does not confirm a payout.',
+      after: refresh,
+    });
+  };
+  return <>
+    <p>{pending ? 'Base Sepolia recorded the request, but has not confirmed a payout.' : 'Anyone can queue the automated payout. Requesting release does not itself move funds.'}</p>
+    {pending && !canRequest && vault.retryAt > 0 && <p>Retry available from <Time seconds={vault.retryAt}/> on Base.</p>}
+    <Button variant={primary ? 'primary' : 'secondary'} trailing={primary ? 'arrow' : undefined} disabled={locked || !canRequest} onClick={request}>{pending ? 'Retry release' : 'Request release'}</Button>
+  </>;
+}
+
+function VaultHero({ vault, release, account, locked, onSetup, onCheckIn }) {
   if (!vault) return <section className="vault-hero">
     <SignalPlot/>
     <div className="vault-hero-content">
       <h2>You check in.<br/>Your plan waits.</h2>
-      <p>Give yourself time to check in before anyone can request release to your beneficiaries.</p>
-      <Button variant="primary" trailing="arrow" onClick={onSetup}>Set up a vault</Button>
+      <p>Set a check-in schedule, choose your beneficiaries, and leave a private note if you want to.</p>
+      <Button variant="primary" trailing="arrow" onClick={onSetup}>Create a vault</Button>
     </div>
     <span className="hero-caption" aria-hidden="true"><i/> Check-in signal</span>
   </section>;
 
+  const { kind, times } = release;
   const terminal = isTerminal(vault);
-  const times = horizon(vault.lastActiveAt, vault.intervalSeconds, vault.graceSeconds);
-  const eligible = vault.blockTime >= times.eligible;
-  const grace = vault.blockTime >= times.grace;
   const owns = !account || account === vault.owner;
   const status = VAULT_STATUSES[vault.status] || 'Unknown status';
-  const heading = terminal ? status : eligible ? vault.settlementRequested ? 'Release requested' : 'Release can be requested' : grace ? 'Grace buffer is open' : durationText(times.grace - vault.blockTime);
+  const [heading, description] = {
+    distributed: ['Distributed', 'Base Sepolia recorded a completed distribution.'],
+    closed: ['Closed', 'This vault is closed and can’t accept changes.'],
+    unavailable: ['Automated release unavailable', 'The owner can close this vault to withdraw remaining deposits.'],
+    pending: ['Release pending', 'Base Sepolia recorded the request. The owner can still check in before payout.'],
+    eligible: ['Release can be requested', 'Anyone can queue the automated payout. The owner can still check in before it completes.'],
+    grace: ['Grace buffer is open', `About ${durationText(times.eligible - vault.blockTime)} until release can be requested.`],
+    waiting: [durationText(times.grace - vault.blockTime), 'Until your next check-in is due, as of the latest Base block.'],
+  }[kind];
   return <section className="vault-hero vault-hero--live">
     <SignalPlot/>
     <div className="vault-hero-content">
-      <div className="hero-label"><span className={`signal-dot ${terminal ? 'signal-dot--muted' : ''}`}/><span className="break-anywhere">Vault #{String(vault.id)}</span>{!terminal && <><span className="hero-label-divide"/><span>Recorded: {status}</span></>}</div>
+      <div className="hero-label"><span className={`signal-dot ${terminal ? 'signal-dot--muted' : ''}`}/><span className="break-anywhere">Vault #{String(vault.id)}</span>{!terminal && <><span className="hero-label-divide"/><span>On Base: {status}</span></>}</div>
       <h2>{heading}</h2>
-      <p>{terminal ? vault.status === 3 ? 'Base Sepolia recorded a completed distribution.' : 'This vault is closed and can’t accept changes.' : vault.settlementRequested ? 'Base Sepolia recorded the request. The funds stay put until an authorized callback completes.' : eligible ? 'Anyone can request release. The owner can still check in until funds move.' : grace ? `About ${durationText(times.eligible - vault.blockTime)} until release can be requested.` : 'Until your next check-in is due, as of the last network read.'}</p>
+      <p>{description}</p>
       {!terminal && <Button variant="primary" icon="wave" disabled={locked || !owns} onClick={onCheckIn}>I’m still here</Button>}
       {!terminal && !owns && <small className="hero-hint">Only the vault owner can check in.</small>}
     </div>
@@ -91,11 +120,12 @@ function DepositForm({ vault, runTx, locked, account, refresh }) {
         if (address && !listOnly) {
           const token = await readAmount(address, signer);
           amount = token.amount;
-          const allowance = await token.token.allowance(await signer.getAddress(), CHAINS.baseSepolia.vaultAddress);
+          const allowance = await token.token.allowance(await signer.getAddress(), vault.contractAddress);
           if (allowance < amount) throw new UserInputError('Approve this amount in Token options before you deposit it.');
         }
         return contract.depositAssets(vault.id, address ? [address] : [], address ? [amount] : [], { value });
       },
+      action: 'depositAssets',
       success: address && listOnly ? value ? 'ETH added and token listed.' : 'Token listed. No tokens were moved.' : 'Deposit confirmed.',
       after: refresh,
       fallback: 'Couldn’t add these funds to the vault.',
@@ -111,9 +141,9 @@ function DepositForm({ vault, runTx, locked, account, refresh }) {
     await runTx({
       send: async (signer) => {
         const { token, amount } = await readAmount(address, signer);
-        const accepted = await token.approve.staticCall(CHAINS.baseSepolia.vaultAddress, amount);
+        const accepted = await token.approve.staticCall(vault.contractAddress, amount);
         if (!accepted) throw new Error('This token did not accept the approval.');
-        return token.approve(CHAINS.baseSepolia.vaultAddress, amount);
+        return token.approve(vault.contractAddress, amount);
       },
       success: 'Token approval recorded. No tokens were deposited.',
       fallback: 'Couldn’t approve this token. Check its address and approval rules.',
@@ -140,46 +170,50 @@ function DepositForm({ vault, runTx, locked, account, refresh }) {
   </form>;
 }
 
-function VaultActions({ vault, account, busy, stale, runTx, refresh, onEdit }) {
+function VaultActions({ vault, release, account, locked, runTx, refresh, onEdit }) {
   const [confirmClose, setConfirmClose] = useState(false);
   const ownerCan = !account || account === vault.owner;
-  const eligibleAt = horizon(vault.lastActiveAt, vault.intervalSeconds, vault.graceSeconds).eligible;
-  const eligible = vault.blockTime >= eligibleAt;
-  const locked = busy || stale;
-  const action = (fn, success, ownerOnly = false) => runTx({
+  const closeVault = () => runTx({
+    action: 'closeVault',
     send: async (signer, contract) => {
-      if (ownerOnly && (await signer.getAddress()) !== vault.owner) throw new Error('Switch to the vault owner’s wallet to continue.');
-      return contract[fn](vault.id);
+      if ((await signer.getAddress()) !== vault.owner) throw new UserInputError('Switch to the vault owner’s wallet to continue.');
+      return contract.closeVault(vault.id);
     },
-    success,
+    success: 'Vault closed. Remaining deposits were refunded to the owner.',
     after: refresh,
   });
+  const pending = release.kind === 'pending';
+  const releaseHint = pending ? (release.canRequest ? 'Retry available' : 'Waiting for payout')
+    : release.canRequest ? 'Eligible on the latest Base block' : 'Available after the grace buffer';
   return <section className="vault-actions" aria-label="Manage the vault">
     <SectionHeader title="Manage your plan">Update your settings or add funds while the vault is open.</SectionHeader>
     <div className="actions-list">
       <div className="action-row"><Icon name="timer"/><div><h3>Plan settings</h3><p>Change the clock, beneficiaries, or recovery details.</p></div><Button onClick={onEdit} disabled={locked || !ownerCan} trailing="arrow">Edit plan</Button></div>
       <Disclosure title="Add funds" hint="Test ETH or a listed token" icon="plus"><DepositForm vault={vault} runTx={runTx} locked={locked} account={account} refresh={refresh}/></Disclosure>
-      <Disclosure title="Request release" hint={vault.settlementRequested ? 'Request recorded' : eligible ? 'Eligible on the latest block' : 'Available after the grace buffer'} icon="upRight">
-        <p>{eligible ? 'A settlement request tells the watcher that the check-in and grace buffer have passed. Funds move only if the authorized callback completes.' : <>Anyone can request release from <Time seconds={eligibleAt}/> if the owner hasn’t checked in.</>}</p>
-        {vault.settlementRequested && <p>A request is already recorded. A new request does not guarantee a callback retry.</p>}
-        <Button disabled={!eligible || locked} onClick={() => action('requestSettlement', 'Release requested. This does not confirm a distribution.')}>{vault.settlementRequested ? 'Request again' : 'Request release'}</Button>
-      </Disclosure>
+      {release.kind !== 'unavailable' && <Disclosure title={pending ? 'Release pending' : 'Request release'} hint={releaseHint} icon="upRight">
+        <ReleaseControl vault={vault} release={release} runTx={runTx} locked={locked} refresh={refresh}/>
+      </Disclosure>}
       <Disclosure title="Close vault" hint="End the plan and refund deposited funds" icon="close" className="disclosure--danger">
         <p>Closing stops the plan and returns any remaining deposits to the owner’s wallet. It does not revoke token approvals. It can’t be undone.</p>
-        {confirmClose ? <div className="button-row"><Button variant="danger" disabled={locked || !ownerCan} onClick={async () => { if (await action('closeVault', 'Vault closed. Remaining deposits were refunded to the owner.', true)) setConfirmClose(false); }}>Confirm close</Button><Button onClick={() => setConfirmClose(false)}>Keep vault open</Button></div> : <Button variant="danger-outline" onClick={() => setConfirmClose(true)} disabled={locked || !ownerCan}>Review closure</Button>}
+        {confirmClose ? <div className="button-row"><Button variant="danger" disabled={locked || !ownerCan} onClick={async () => { if (await closeVault()) setConfirmClose(false); }}>Confirm close</Button><Button onClick={() => setConfirmClose(false)}>Keep vault open</Button></div> : <Button variant="danger-outline" onClick={() => setConfirmClose(true)} disabled={locked || !ownerCan}>Review closure</Button>}
         {!ownerCan && <p>Only the vault owner can close it.</p>}
       </Disclosure>
     </div>
   </section>;
 }
 
-export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, onBeneficiary, onSimulate, account, busy, runTx, onEdit }) {
+export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, onBeneficiary, account, busy, runTx, onEdit }) {
+  const [exampleStart] = useState(() => Math.floor(Date.now() / 1_000));
   const stale = load.kind === 'error';
+  const locked = busy || stale || load.kind === 'refreshing';
+  const release = vault ? vaultReleaseState(vault) : null;
+  const vaultKey = vault ? `${vault.contractAddress}/${vault.id}` : id;
   const checkIn = () => runTx({
     send: async (signer, contract) => {
-      if ((await signer.getAddress()) !== vault.owner) throw new Error('Switch to the vault owner’s wallet to check in.');
+      if ((await signer.getAddress()) !== vault.owner) throw new UserInputError('Switch to the vault owner’s wallet to check in.');
       return contract.ping(vault.id);
     },
+    action: 'ping',
     success: 'You’re checked in. The clock has restarted.',
     after: refresh,
     fallback: 'We couldn’t record that check-in.',
@@ -188,77 +222,102 @@ export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, o
   return <>
     {id && <VaultReadState load={load} refresh={refresh}/>}
     <div className="overview-grid">
-      <VaultHero vault={vault} account={account} locked={busy || stale} onCheckIn={checkIn} onSetup={onSetup}/>
+      <VaultHero vault={vault} release={release} account={account} locked={locked} onCheckIn={checkIn} onSetup={onSetup}/>
       <div className="vault-utility">
-        {vault ? <section className="vault-funds"><div className="minor-label"><Icon name="wallet" size={17}/> SET ASIDE</div><h2>{ethText(vault.ethEscrowed)} <span>ETH</span></h2><FactList items={[
+        {vault ? <section className="vault-funds"><div className="minor-label"><Icon name="wallet" size={17}/> Set aside</div><h2>{ethText(vault.ethEscrowed)} <span>ETH</span></h2><FactList items={[
           ['Beneficiaries', vault.beneficiaries.length],
           ['Check-in every', durationText(vault.intervalSeconds, 4)],
           ['Grace buffer', durationText(vault.graceSeconds, 4)],
-          ['Last check-in', <Time seconds={vault.lastActiveAt}/>],
+          ...baseClockFacts(vault, release),
         ]}/><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Beneficiary details</Button></section> : <VaultLookup key={id} currentId={id} onOpen={onOpen}>
-          <span>Received a vault from someone?</span><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Go to beneficiary view</Button>
+          <span>Was a vault shared with you?</span><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Open Claim</Button>
         </VaultLookup>}
       </div>
     </div>
+    <div className="vault-timeline">
+      {vault ? <TimelinePreview key={vaultKey} source="vault" start={vault.lastActiveAt} observedAt={vault.blockTime}
+        interval={vault.intervalSeconds} grace={vault.graceSeconds} deposit={vault.ethEscrowed} releaseVersion={vault.releaseVersion}
+        shares={vault.beneficiaries.map(person => person.shareBps)} balanced terminal={isTerminal(vault)} stale={stale}/>
+        : <TimelinePreview source="example" start={exampleStart} {...exampleClock}/>}
+    </div>
     {vault && <div className="live-work-grid">
       <div>
-        {!isTerminal(vault) ? <VaultActions key={id} vault={vault} account={account} busy={busy} stale={stale} runTx={runTx} refresh={refresh} onEdit={onEdit}/> : <section className="vault-actions"><SectionHeader title="Plan complete">{vault.status === 3 ? 'This vault distributed its funds.' : 'This vault was closed. Claim tickets may still be listed.'}</SectionHeader></section>}
+        {!isTerminal(vault) ? <VaultActions key={vaultKey} vault={vault} release={release} account={account} locked={locked} runTx={runTx} refresh={refresh} onEdit={onEdit}/> : <section className="vault-actions"><SectionHeader title="Plan complete">{vault.status === 3 ? 'This vault distributed its funds.' : 'This vault was closed. Claim tickets may still be listed.'}</SectionHeader></section>}
         <div className="live-lookup"><VaultLookup key={id} currentId={id} onOpen={onOpen} heading="Open another vault" compact/><Button variant="quiet" icon="refresh" onClick={refresh} disabled={load.kind === 'refreshing'}>{load.kind === 'refreshing' ? 'Refreshing…' : 'Refresh vault'}</Button></div>
       </div>
-      <BeneficiaryCard key={id} vault={vault}/>
+      <BeneficiaryCard key={vaultKey} vault={vault}/>
     </div>}
-    <TimeGuide onSimulate={onSimulate}/>
   </>;
 }
 
-export function TechnicalDrawer({ id, vault, account }) {
+const techAddress = (address, chain) => <a href={`${chain.explorer}/address/${address}`} target="_blank" rel="noreferrer" className="break-anywhere">{address}</a>;
+const yesNo = (flag) => flag ? 'Yes' : 'No';
+
+function WatcherFacts({ data, base, lasna, releaseVersion }) {
+  const { monitored } = data;
+  const syncedAt = Number(monitored.lastActiveAt);
+  const displaySyncedAt = syncedAt > 0 && Number.isFinite(new Date(syncedAt * 1000).getTime());
+  return <FactList items={[
+    ['Route', `${data.originChainId} → ${lasna.chainId} → ${data.destinationChainId}`],
+    ['Observed vault contract', techAddress(data.vaultContract, base)],
+    ['Callback recipient', techAddress(data.callbackRecipient, base)],
+    ['Gas balance', `${ethText(data.balance)} lREACT`],
+    ['Lasna getter', monitored.active ? 'Tracked' : 'Inactive in this getter'],
+    ['Settled flag', yesNo(monitored.settled)],
+    ...(releaseVersion === 1 ? [
+      ['Timer version', String(monitored.timerVersion)],
+      ['Synced last check-in', displaySyncedAt ? <Time seconds={syncedAt}/> : '—'],
+      ['Synced interval / buffer', `${monitored.intervalSeconds}s / ${monitored.graceSeconds}s`],
+      ['Warning dispatched', yesNo(monitored.warningDispatched)],
+      ['Closed flag', yesNo(monitored.closed)],
+    ] : [['Warning flag', yesNo(monitored.warning80Emitted)]]),
+  ]}/>;
+}
+
+export function TechnicalDrawer({ id, vault, account, contractAddress }) {
   const [open, setOpen] = useState(false);
   const [watch, setWatch] = useState({ kind: 'idle' });
   const [revision, setRevision] = useState(0);
+  const { baseSepolia: base, reactiveLasna: lasna, releaseVersion } = deploymentFor(contractAddress || vault?.contractAddress);
+  const vaultAddress = base.vaultAddress;
   useEffect(() => {
     if (!open || !id) return;
     let live = true;
-    setWatch({ kind: 'loading', id });
-    readWatcher(BigInt(id)).then(data => {
-      if (live) setWatch({ kind: 'ready', id, data });
+    setWatch({ kind: 'loading', id, vaultAddress });
+    readWatcher(BigInt(id), vaultAddress).then(data => {
+      if (live) setWatch({ kind: 'ready', id, vaultAddress, data });
     }).catch(err => {
-      if (live) setWatch({ kind: 'error', id, text: toUserError(err, 'The watcher’s network is not responding.') });
+      if (live) setWatch({ kind: 'error', id, vaultAddress, text: toUserError(err, 'The watcher’s network is not responding.') });
     });
     return () => { live = false; };
-  }, [open, id, revision]);
-  const base = CHAINS.baseSepolia;
-  const lasna = CHAINS.reactiveLasna;
-  const watcher = watch.id === id ? watch : { kind: 'idle' };
-  const techAddress = (address, chain) => <a href={`${chain.explorer}/address/${address}`} target="_blank" rel="noreferrer" className="break-anywhere">{address}</a>;
+  }, [open, id, vaultAddress, revision]);
+  const watcher = watch.id === id && watch.vaultAddress === vaultAddress ? watch : { kind: 'idle' };
+  const plan = vault?.contractAddress?.toLowerCase() === vaultAddress.toLowerCase() ? vault : null;
   return <Disclosure className="technical-drawer" icon="terminal" title="Technical details" onToggle={e => setOpen(e.currentTarget.open)}>
     <div className="technical-grid">
-      <section><h3>Base Sepolia · {base.chainId}</h3><FactList items={[
-        ['Vault contract', techAddress(base.vaultAddress, base)],
+      <section><h3>{base.name} · {base.chainId}</h3><FactList items={[
+        ['Vault contract', techAddress(vaultAddress, base)],
+        ['Callback proxy', techAddress(base.callbackProxy, base)],
+        ['Release protocol', releaseVersion === 1 ? 'v1 · Automated release' : 'Legacy · Automated release unavailable'],
         ...(account ? [['Connected wallet', techAddress(account, base)]] : []),
-        ...(vault ? [
-          ['Vault owner', techAddress(vault.owner, base)],
-          ['Status', `${vault.status} · ${VAULT_STATUSES[vault.status]}`],
-          ['Last check-in', <Time seconds={vault.lastActiveAt}/>],
-          ['Latest read', <Time seconds={vault.blockTime}/>],
-          ['Interval / buffer', `${vault.intervalSeconds}s / ${vault.graceSeconds}s`],
-          ['Approved sweep', vault.sweepAllApproved ? 'Enabled for eligible listed tokens' : 'Off'],
-          ['Settlement requested', vault.settlementRequested ? 'Yes' : 'No'],
-          ...vault.beneficiaries.map((b, i) => [`Person ${i + 1} · ${percent(b.shareBps)}`, techAddress(b.account, base)]),
+        ...(plan ? [
+          ['Vault owner', techAddress(plan.owner, base)],
+          ['Base status', `${plan.status} · ${VAULT_STATUSES[plan.status] || 'Unknown status'}`],
+          ...baseClockFacts(plan),
+          ['Interval / buffer', `${plan.intervalSeconds}s / ${plan.graceSeconds}s`],
+          ['Approved sweep', plan.sweepAllApproved ? 'Enabled for eligible listed tokens' : 'Off'],
+          ['Settlement requested', yesNo(plan.settlementRequested)],
+          ...(plan.retryAt > 0 && !isTerminal(plan) ? [['Retry from', <Time seconds={plan.retryAt}/>]] : []),
+          ...plan.beneficiaries.map((b, i) => [`Person ${i + 1} · ${percent(b.shareBps)}`, techAddress(b.account, base)]),
         ] : []),
       ]}/></section>
-      <section><h3>Reactive Lasna · {lasna.chainId}</h3><FactList items={[[ 'Watcher contract', techAddress(lasna.reactiveAddress, lasna) ]]}/>
+      <section><h3>{lasna.name} · {lasna.chainId}</h3><FactList items={[[ 'Watcher contract', techAddress(lasna.reactiveAddress, lasna) ]]}/>
         {id && watcher.kind === 'loading' && <InlineMessage kind="loading">Reading watcher telemetry…</InlineMessage>}
         {id && watcher.kind === 'error' && <InlineMessage kind="error">{watcher.text}</InlineMessage>}
-        {id && watcher.kind === 'ready' && <FactList items={[
-          ['Route', `${watcher.data.originChainId} → ${watcher.data.destinationChainId}`],
-          ['Gas balance', `${ethText(watcher.data.balance)} lREACT`],
-          ['Lasna getter', watcher.data.monitored.active ? 'Tracked' : 'Not tracked in this getter'],
-          ['Warning flag / settled flag', `${watcher.data.monitored.warning80Emitted} / ${watcher.data.monitored.settled}`],
-        ]}/>}
-        {id && <Button variant="quiet" icon="refresh" onClick={() => setRevision(i => i + 1)}>Refresh watcher</Button>}
+        {id && watcher.kind === 'ready' && <WatcherFacts data={watcher.data} base={base} lasna={lasna} releaseVersion={releaseVersion}/>}
+        {id && <Button variant="quiet" icon="refresh" onClick={() => setRevision(i => i + 1)} disabled={watcher.kind === 'loading'}>Refresh watcher</Button>}
       </section>
     </div>
-    <p><strong>Callbacks.</strong> On <code>SettlementRequested</code>, the watcher checks a tracked vault’s timing. An authorized <code>onFlagWarning80</code> can emit <code>TimerWarning80</code> if the Base vault is still active and has crossed 80%. An authorized <code>onExecuteDistribution</code> rechecks the current Base deadline before it can emit <code>VaultDistributed</code>. A warning is not required for distribution.</p>
-    <p><strong>Deployment diagnostics.</strong> The watcher doesn’t subscribe to <code>VaultUpdated</code>. Its <code>VaultCreated</code> decoder expects the owner in the event data, but Base puts the owner in an indexed topic. That mismatch can prevent tracking. Treat watcher readings or a recorded request as diagnostics, not proof of a release.</p>
+    {watcher.kind === 'ready' && <p>Watcher telemetry is diagnostic. Base is the source for the recorded warning and final payout.</p>}
   </Disclosure>;
 }

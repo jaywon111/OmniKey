@@ -1,5 +1,6 @@
 {
   "protocol": "OmniKey",
+  "releaseVersion": 0,
   "updatedAt": "2026-11-27T19:04:34.145Z",
   "deployer": "0x6126201927d732fcE6B66D47949646FE522A5c22",
   "baseSepolia": {

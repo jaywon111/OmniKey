@@ -50,12 +50,12 @@ export function SignalPlot() {
   const point = polar(129, -Math.PI / 3);
   return <svg className="signal-plot" viewBox="0 0 470 340" fill="none" aria-hidden="true" focusable="false">
     <defs>
-      <pattern id={`${id}-grid`} width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" stroke="#3c4437" strokeWidth=".65"/></pattern>
+      <pattern id={`${id}-grid`} width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" stroke="var(--diagram-grid)" strokeWidth=".65"/></pattern>
       <radialGradient id={`${id}-fade`} gradientTransform="translate(255 170) scale(215)" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"><stop stopColor="white"/><stop offset="1" stopColor="white" stopOpacity="0"/></radialGradient>
       <mask id={`${id}-field`}><path d="M0 0h470v340H0z" fill={`url(#${id}-fade)`}/></mask>
     </defs>
     <path d="M0 0h470v340H0z" fill={`url(#${id}-grid)`} mask={`url(#${id}-field)`}/>
-    <g stroke="#525e4a" strokeWidth=".8">
+    <g stroke="var(--diagram)" opacity=".65" strokeWidth=".8">
       <path d="M75 170h370M255 5v330" strokeDasharray="2 5"/>
       <circle cx="255" cy="170" r="168" opacity=".65"/>
       <circle cx="255" cy="170" r="129"/>
@@ -68,10 +68,10 @@ export function SignalPlot() {
     <path d={`M255 170L${point.join(' ')}`} stroke="var(--signal)" strokeOpacity=".42" strokeDasharray="2 5"/>
     <circle cx={point[0]} cy={point[1]} r="12" fill="var(--signal)" opacity=".13"/>
     <circle cx={point[0]} cy={point[1]} r="3.5" fill="var(--signal)"/>
-    <path d="M255 123 302 170 255 217 208 170 255 123Z" fill="#171d14" stroke="#72845a"/>
+    <path d="M255 123 302 170 255 217 208 170 255 123Z" fill="var(--surface)" stroke="var(--diagram)"/>
     <path d="M255 146 279 170 255 194 231 170 255 146Z" stroke="var(--signal)" strokeWidth="1.2"/>
     <path d="M255 160v20m-10-10h20" stroke="var(--signal)" strokeWidth="1.2"/>
-    <path d="M238 245h34m-25 5h16" stroke="#657253" strokeWidth=".8"/>
+    <path d="M238 245h34m-25 5h16" stroke="var(--diagram)" strokeWidth=".8"/>
   </svg>;
 }
 
@@ -81,9 +81,10 @@ export function Button({ children, icon, trailing, variant = 'secondary', classN
   </button>;
 }
 
-export function PageHeader({ title, description, action }) {
+export function PageHeader({ title, description, action, kicker }) {
   return <header className="page-heading">
     <div>
+      {kicker && <span className="page-kicker">{kicker}</span>}
       <h1 tabIndex="-1" id="page-title">{title}</h1>
       <p>{description}</p>
     </div>

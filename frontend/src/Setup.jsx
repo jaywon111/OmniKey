@@ -1,10 +1,12 @@
-import React, { useId, useRef, useState } from 'react';
-import { keccak256, toUtf8Bytes, ZeroHash } from 'ethers';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
-  BPS, MAX_BENEFICIARIES, QUICK_TIMING, STANDARD_TIMING, durationField, durationText, ethText, percent,
+  BPS, MAX_BENEFICIARIES, STANDARD_TIMING, durationField, durationText, ethText, percent, walletAddress,
 } from './model';
-import { NOTE_MAX_BYTES, reviewDraft, validateNote } from './draft';
+import { CHAINS } from './config';
+import { passphraseHash, reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from './draft';
 import { encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
+import PrivateRecovery from './PrivateRecovery';
+import TimelinePreview from './TimelinePreview';
 import { Button, Disclosure, FactList, Icon, InlineMessage, PasswordField, SectionHeader } from './ui';
 
 const timeUnits = ['days', 'hours', 'minutes', 'seconds'];
@@ -34,50 +36,46 @@ export function TimingFields({ timing, onChange }) {
   </div>;
 }
 
-const sectionLabels = { timing: 'timing', beneficiaries: 'beneficiaries', deposit: 'ETH deposit', tokens: 'token options', recovery: 'recovery settings' };
+const sectionLabels = { timing: 'timing', beneficiaries: 'beneficiaries', deposit: 'ETH deposit', tokens: 'token options', recovery: 'recovery settings', note: 'private note' };
 
-function DraftSummary({ vault, review, quick, onToggleQuick, locked, formId, submitLabel, onReview }) {
+function SaveButton({ needsBase, onSwitchNetwork, locked, available, submitLabel, formId, className }) {
+  if (!available) return <Button className={className} variant="primary" disabled>Creation not yet available</Button>;
+  return needsBase
+    ? <Button className={className} variant="primary" icon="wallet" disabled={locked} onClick={onSwitchNetwork}>{locked ? 'Working…' : 'Switch to Base Sepolia'}</Button>
+    : <Button className={className} type="submit" form={formId} variant="primary" trailing="arrow" disabled={locked}>{submitLabel}</Button>;
+}
+
+function DraftSummary({ vault, review, button, summaryId, onReview }) {
   const { clock, deposit, shareTotal, sharesBalanced, issue } = review;
-  const id = useId();
-  return <aside className="plan-aside" aria-labelledby={`${id}-summary`}>
+  const heading = !button.available ? 'Preview your plan' : issue ? 'One step at a time' : button.needsBase ? 'Switch networks to continue' : vault ? 'Ready to save' : 'Ready to create';
+  const hint = !button.available ? 'New vaults open once automated release is live.' : issue?.text ?? (button.needsBase ? 'Your wallet needs Base Sepolia for this vault.' : 'Review and confirm this plan in your wallet.');
+  return <aside className="plan-aside" id={summaryId} aria-labelledby={`${summaryId}-heading`}>
     <section className="plan-summary">
-      <div className="summary-heading"><h2 id={`${id}-summary`}>Live vault summary</h2><span>Updates as you edit</span></div>
-      <label className="quick-test">
-        <span><strong id={`${id}-quick`}>Quick Test</strong><small id={`${id}-hint`}>60s check-in / 30s grace preset</small></span>
-        <input className="switch" type="checkbox" role="switch" aria-labelledby={`${id}-quick`} aria-describedby={`${id}-hint`} checked={quick} disabled={locked} onChange={onToggleQuick}/>
-      </label>
+      <div className="summary-heading"><h2 id={`${summaryId}-heading`}>Live vault summary</h2><span>Updates as you edit</span></div>
       <FactList items={[
         ['Check-in every', clock ? durationText(clock.interval, 4) : '—'],
         ['Grace buffer', clock ? durationText(clock.grace, 4) : '—'],
         ['Shares assigned', <span className={sharesBalanced ? 'total-valid' : 'total-incomplete'}>{percent(shareTotal)} <small>/ 100%</small></span>],
         [vault ? 'ETH in vault' : 'ETH deposit', deposit === undefined ? 'Check amount' : `${ethText(deposit)} ETH`],
       ]}/>
-      <div className="draft-ready" data-ready={!issue} aria-live="polite" aria-atomic="true">
-        <Icon name={issue ? 'info' : 'check'} size={18}/>
-        <div><strong>{issue ? 'Not ready yet' : vault ? 'Ready to save' : 'Ready to create'}</strong><p>{issue?.text || 'Your settings pass the form checks. Confirm in your wallet to continue.'}</p></div>
+      <div className="draft-ready" data-ready={button.available && !issue && !button.needsBase} aria-live="polite" aria-atomic="true">
+        <Icon name={!button.available || issue || button.needsBase ? 'info' : 'check'} size={18}/>
+        <div><strong>{heading}</strong><p>{hint}</p></div>
       </div>
-      {issue ? <Button variant="quiet" className="summary-review text-link" trailing="arrow" disabled={locked} onClick={() => onReview(issue.section)}>Review {sectionLabels[issue.section]}</Button>
-        : <Button type="submit" form={formId} variant="primary" trailing="arrow" className="summary-submit" disabled={locked}>{submitLabel}</Button>}
+      {issue ? <Button variant="quiet" className="summary-review text-link" trailing="arrow" disabled={button.locked} onClick={() => onReview(issue.section)}>Review {sectionLabels[issue.section]}</Button>
+        : <SaveButton {...button} className="summary-submit"/>}
     </section>
-    <p className="summary-note">Use test ETH to try setup and check-ins on Base Sepolia.</p>
+    <p className="summary-note">Base Sepolia uses test ETH for deposits and network fees.</p>
   </aside>;
 }
 
-function downloadShare(share, index) {
-  const url = URL.createObjectURL(new Blob([`${share}\n`], { type: 'text/plain' }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `omnikey-recovery-share-${index + 1}.txt`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
-}
-
-export default function Setup({ vault = null, onSave, busy, account, onCancel }) {
+export default function Setup({ vault = null, onSave, busy, account, needsBase, onSwitchNetwork, submissionIssue, onDismissIssue, onCancel, creationAvailable }) {
   const editing = !!vault;
+  const available = editing || creationAvailable;
   const previousMode = noteMode(vault?.encryptedNote);
   const hasRecoveryData = previousMode !== 'none' || vault?.beneficiaries.some(row => row.encryptedShard !== '0x');
-  const [timing, setTiming] = useState(() => timingFor(vault));
-  const [previousTiming, setPreviousTiming] = useState(null);
+  const [clockDraft, setClockDraft] = useState(() => ({ timing: timingFor(vault), beforeQuick: null }));
+  const [previewStart] = useState(() => vault?.lastActiveAt ?? Math.floor(Date.now() / 1_000));
   const rowCounter = useRef(vault?.beneficiaries.length ?? 1);
   const [beneficiaries, setBeneficiaries] = useState(() => vault?.beneficiaries.map((row, key) => ({ key, account: row.account, share: String(row.shareBps / 100) })) ?? [{ key: 0, account: '', share: '100' }]);
   const [deposit, setDeposit] = useState('');
@@ -86,29 +84,25 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
   const [phrase, setPhrase] = useState('');
   const [noteChoice, setNoteChoice] = useState(hasRecoveryData ? 'keep' : 'skip');
   const [note, setNote] = useState('');
-  const [threshold, setThreshold] = useState('2');
-  const [shareCount, setShareCount] = useState('3');
+  const [threshold, setThreshold] = useState(null);
   const [prepared, setPrepared] = useState(null);
   const [sharesSaved, setSharesSaved] = useState(false);
-  const [working, setWorking] = useState(false);
+  const [working, setWorking] = useState('');
   const [error, setError] = useState('');
   const [shareError, setShareError] = useState('');
   const errorRef = useRef(null);
   const id = useId();
   const formId = `${id}-form`;
+  const summaryId = `${id}-summary`;
+  const { timing, beforeQuick } = clockDraft;
+  const needed = threshold ?? suggestedThreshold(beneficiaries.length);
   const review = reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phrase, noteChoice, previousMode, note, prepared, sharesSaved });
-  const locked = busy || working;
+  const locked = busy || !!working;
   const submitLabel = locked ? 'Working…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault';
+  const saveButton = { formId, needsBase, onSwitchNetwork, locked, available, submitLabel };
+  const formError = error || submissionIssue?.text;
 
-  function toggleQuick() {
-    if (previousTiming) {
-      setTiming(previousTiming);
-      setPreviousTiming(null);
-    } else {
-      setPreviousTiming(timing);
-      setTiming({ ...QUICK_TIMING });
-    }
-  }
+  useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError, submissionIssue]);
 
   function reviewSection(section) {
     const target = document.getElementById(`${id}-${section}`);
@@ -119,7 +113,14 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
   }
 
   function updateRow(key, field, value) {
+    if (field === 'account') invalidateShares();
     setBeneficiaries(rows => rows.map(row => row.key === key ? { ...row, [field]: value } : row));
+  }
+
+  function updatePeople(update) {
+    setBeneficiaries(update);
+    setThreshold(null);
+    invalidateShares();
   }
 
   function distributeShares() {
@@ -135,49 +136,62 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
   }
 
   async function makeShares() {
-    setWorking(true);
+    setWorking('shares');
     invalidateShares();
     try {
-      validateNote(note);
-      if (!/^\d{1,2}$/.test(threshold) || !/^\d{1,2}$/.test(shareCount)) throw new Error('Enter whole numbers for the shares.');
-      setPrepared(await prepareShardNote(note, Number(threshold), Number(shareCount)));
+      validateNote(note, 'shards');
+      const recipients = beneficiaries.map((row, i) => walletAddress(row.account, `wallet address for person ${i + 1}`));
+      if (new Set(recipients).size !== recipients.length) throw new Error('Each person who gets a share needs a different receiving wallet.');
+      setPrepared(await prepareShardNote(note, needed, recipients.length));
     } catch (err) {
       setShareError(err.message || 'Could not make the shares.');
-    } finally { setWorking(false); }
+    } finally { setWorking(''); }
   }
 
   async function submit(event) {
     event.preventDefault();
-    if (locked) return;
+    if (locked || !available) return;
+    if (needsBase) { await onSwitchNetwork(); return; }
     if (!review.fields) { reviewSection(review.issue.section); return; }
     setError('');
-    setWorking(true);
+    onDismissIssue();
+    setWorking('save');
     try {
       const { accounts } = review.fields;
-      const passphraseHash = phrase ? keccak256(toUtf8Bytes(phrase)) : ZeroHash;
+      const hash = passphraseHash(phrase);
       let encryptedNote = '0x';
       if (noteChoice === 'keep') encryptedNote = vault.encryptedNote;
-      if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, phrase);
+      if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, phrase.trim());
       if (noteChoice === 'shards') encryptedNote = prepared.encryptedNote;
+      // Fresh key shares are exported privately, never posted as calldata.
+      // Keep legacy encrypted shard bytes only for the matching recipients.
       const shards = beneficiaries.map((row, i) => {
         const old = vault?.beneficiaries[row.key];
         return noteChoice === 'keep' && old?.account === accounts[i] ? old.encryptedShard : '0x';
       });
-      const saved = await onSave({ ...review.fields, passphraseHash, encryptedNote, sweep, shards });
+      const saved = await onSave({ ...review.fields, passphraseHash: hash, encryptedNote, sweep, shards });
       if (saved) { setPhrase(''); setNote(''); invalidateShares(); }
     } catch (err) {
       setError(err.message || 'Please check your vault settings.');
-      requestAnimationFrame(() => errorRef.current?.focus());
-    } finally { setWorking(false); }
+    } finally { setWorking(''); }
   }
 
   return <div className="work-grid">
-    <DraftSummary vault={vault} review={review} quick={!!previousTiming} onToggleQuick={toggleQuick} locked={locked} formId={formId} submitLabel={submitLabel} onReview={reviewSection}/>
     <form className="plan-form" id={formId} onSubmit={submit} noValidate>
       <fieldset disabled={locked} className="form-fields">
         <section className="form-section" id={`${id}-timing`}>
-          <SectionHeader title="When to check in">Choose a rhythm that works for you. You can check in early.</SectionHeader>
-          <TimingFields timing={timing} onChange={setTiming}/>
+          <SectionHeader title="When to check in">A check-in restarts the clock. The grace buffer starts if you miss one.</SectionHeader>
+          <div className="timing-tools">
+            <label className="quick-test">
+              <span><strong id={`${id}-quick`}>Quick Test</strong><small id={`${id}-quick-hint`}>60s check-in / 30s grace</small></span>
+              <input className="switch" type="checkbox" role="switch" aria-labelledby={`${id}-quick`} aria-describedby={`${id}-quick-hint`} checked={!!beforeQuick} onChange={() => setClockDraft(toggleQuickTiming)}/>
+            </label>
+            <a className="plan-summary-link" href={`#${summaryId}`}>View summary</a>
+          </div>
+          <TimingFields timing={timing} onChange={timing => setClockDraft({ timing, beforeQuick: null })}/>
+          {review.timingIssue && <InlineMessage kind="error">{review.timingIssue.text}</InlineMessage>}
+          <TimelinePreview source={editing ? 'edit' : 'draft'} start={vault?.lastActiveAt ?? previewStart} interval={review.clock?.interval} grace={review.clock?.grace}
+            deposit={review.deposit} shares={review.shares} balanced={review.sharesBalanced} releaseVersion={vault?.releaseVersion}/>
         </section>
 
         <section className="form-section" id={`${id}-beneficiaries`}>
@@ -186,11 +200,11 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
             {beneficiaries.map((row, index) => <div className="person-row" key={row.key}>
               <div className="field person-address"><label htmlFor={`${id}-person-${row.key}`}>Person {index + 1} · wallet address</label><input id={`${id}-person-${row.key}`} placeholder="0x…" value={row.account} onChange={e => updateRow(row.key, 'account', e.target.value)} autoCapitalize="none" spellCheck="false" maxLength={64}/></div>
               <div className="field person-share"><label htmlFor={`${id}-share-${row.key}`}>Share<span className="sr-only"> for person {index + 1}</span></label><div className="input-suffix"><input id={`${id}-share-${row.key}`} placeholder="0" value={row.share} onChange={e => updateRow(row.key, 'share', e.target.value)} inputMode="decimal" maxLength={6}/><span aria-hidden="true">%</span></div></div>
-              {beneficiaries.length > 1 && <button className="icon-button remove-person" aria-label={`Remove person ${index + 1}`} type="button" onClick={() => setBeneficiaries(rows => rows.filter(person => person.key !== row.key))}><Icon name="close"/></button>}
+              {beneficiaries.length > 1 && <button className="icon-button remove-person" aria-label={`Remove person ${index + 1}`} type="button" onClick={() => updatePeople(rows => rows.filter(person => person.key !== row.key))}><Icon name="close"/></button>}
             </div>)}
           </div>
           <div className="people-tools">
-            <Button icon="plus" variant="quiet" disabled={beneficiaries.length >= MAX_BENEFICIARIES} onClick={() => { const key = rowCounter.current++; setBeneficiaries(rows => [...rows, { key, account: '', share: '' }]); }}>Add person</Button>
+            <Button icon="plus" variant="quiet" disabled={beneficiaries.length >= MAX_BENEFICIARIES} onClick={() => { const key = rowCounter.current++; updatePeople(rows => [...rows, { key, account: '', share: '' }]); }}>Add person</Button>
             {beneficiaries.length > 1 && <Button variant="quiet" onClick={distributeShares}>Split evenly</Button>}
             <output className={`share-total ${review.sharesBalanced ? 'share-total--ok' : ''}`}>{review.sharesBalanced && <Icon name="check" size={14}/>} {percent(review.shareTotal)} of 100%</output>
           </div>
@@ -198,7 +212,11 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
 
         <section className="form-section" id={`${id}-deposit`}>
           <SectionHeader title={editing ? 'Token settings' : 'What to put aside'}>{editing ? 'Add deposits or list more tokens from My vault.' : 'Start with test ETH now, or leave the amount blank and add funds later.'}</SectionHeader>
-          {!editing && <div className="field field--short"><label htmlFor={`${id}-eth`}>ETH deposit</label><div className="input-suffix"><input id={`${id}-eth`} inputMode="decimal" value={deposit} onChange={e => setDeposit(e.target.value)} placeholder="0.00" maxLength={79}/><span aria-hidden="true">ETH</span></div></div>}
+          {!editing && <div className="field field--short">
+            <label htmlFor={`${id}-eth`}>ETH deposit</label>
+            <div className="input-suffix"><input id={`${id}-eth`} inputMode="decimal" value={deposit} onChange={e => setDeposit(e.target.value)} placeholder="0.00" maxLength={79} aria-invalid={!!review.depositIssue} aria-describedby={`${id}-eth-help`}/><span aria-hidden="true">ETH</span></div>
+            <small id={`${id}-eth-help`} className={review.depositIssue ? 'error-text' : ''}>{review.depositIssue?.text || 'Your wallet needs test ETH for the fee, even without a deposit.'}</small>
+          </div>}
           <Disclosure id={`${id}-tokens`} title="Token options" hint="Optional" icon="layers" className="disclosure--compact">
             {!editing && <div className="field"><label htmlFor={`${id}-token-list`}>Tokens to list</label><textarea id={`${id}-token-list`} rows={2} value={tokens} onChange={e => setTokens(e.target.value)} placeholder="One token address per line" autoCapitalize="none" spellCheck="false"/><small>Listing a token doesn’t approve it or move it into the vault.</small></div>}
             <label className="check-field"><input type="checkbox" checked={sweep} onChange={e => setSweep(e.target.checked)}/><span><strong>Allow approved wallet tokens at release</strong><small>Only listed tokens with no deposited balance qualify. You must separately approve each token. The vault can’t pull more than the remaining approval or wallet balance, and it recalculates that amount for each person. Shares of these wallet tokens can differ from the listed percentages.</small></span></label>
@@ -206,36 +224,32 @@ export default function Setup({ vault = null, onSave, busy, account, onCancel })
         </section>
 
         <section className="form-section" id={`${id}-recovery`}>
-          <SectionHeader title="Recovery passphrase">Choose a phrase to share privately. It can help your beneficiaries verify details or open a note. It never moves funds.</SectionHeader>
-          <PasswordField label={editing ? 'New passphrase (optional)' : 'Passphrase'} value={phrase} maxLength={256} autoComplete="new-password" onChange={e => setPhrase(e.target.value)} placeholder={editing ? 'Leave blank to keep the current phrase' : 'Use a long, unique phrase'} note="Aim for five random words and at least 16 characters. A public fingerprint is stored, so don’t reuse a password or wallet recovery phrase."/>
-          <Disclosure title="Private note & recovery shares" hint="Optional" icon="lock" className="disclosure--compact">
-            <div className="field"><label htmlFor={`${id}-note-choice`}>Note protection</label><select id={`${id}-note-choice`} value={noteChoice} onChange={e => { setNoteChoice(e.target.value); invalidateShares(); }}>
-              {hasRecoveryData && <option value="keep">Keep existing recovery data</option>}
-              <option value="skip">{hasRecoveryData ? 'Remove the recovery data' : 'No note'}</option>
-              <option value="passphrase">Open with the passphrase</option><option value="shards">Open with a group of recovery shares</option>
-            </select></div>
-            {['passphrase', 'shards'].includes(noteChoice) && <div className="field"><label htmlFor={`${id}-note`}>Private note</label><textarea id={`${id}-note`} rows={4} maxLength={NOTE_MAX_BYTES} placeholder="A message or instructions to leave behind" value={note} onChange={e => { setNote(e.target.value); invalidateShares(); }}/><small>Encrypted on this device before it’s saved. Anyone can read the encrypted bytes. Don’t include wallet keys or recovery words.</small></div>}
-            {noteChoice === 'keep' && <p>Existing recovery data stays unchanged for the same recipients.</p>}
-            {noteChoice === 'shards' && <div className="share-setup">
-              <p>Split the note’s key into pieces. Only the chosen number of different pieces can open the note. Hand them out privately and separately; the vault and the card never store them.</p>
-              <div className="two-fields">
-                <div className="field"><label htmlFor={`${id}-threshold`}>Shares needed</label><input id={`${id}-threshold`} inputMode="numeric" value={threshold} maxLength={2} onChange={e => { setThreshold(e.target.value); invalidateShares(); }}/></div>
-                <div className="field"><label htmlFor={`${id}-total-shares`}>Shares to make</label><input id={`${id}-total-shares`} inputMode="numeric" value={shareCount} maxLength={2} onChange={e => { setShareCount(e.target.value); invalidateShares(); }}/></div>
-              </div>
-              <Button icon="lock" onClick={makeShares} disabled={locked || !!prepared}>{prepared ? 'Shares ready' : working ? 'Making shares…' : 'Make recovery shares'}</Button>
-              {shareError && <InlineMessage kind="error">{shareError}</InlineMessage>}
-              {prepared && <>
-                <div className="share-downloads">{prepared.shares.map((share, i) => <Button key={i} icon="download" onClick={() => downloadShare(share, i)}>Save share {i + 1}</Button>)}</div>
-                <label className="check-field"><input type="checkbox" checked={sharesSaved} onChange={e => setSharesSaved(e.target.checked)}/><span>I’ve saved the shares somewhere private. They won’t be available here again after I leave.</span></label>
-              </>}
-            </div>}
-          </Disclosure>
+          <SectionHeader title="Recovery passphrase">Your beneficiaries can use this phrase to check they have the right vault. It never moves funds.</SectionHeader>
+          <PasswordField label={editing && noteChoice !== 'passphrase' ? 'New passphrase (optional)' : 'Passphrase'} value={phrase} autoComplete="new-password"
+            onChange={e => setPhrase(e.target.value)} aria-invalid={review.wordCount > 0 && !review.phraseReady ? true : undefined}
+            placeholder={editing && noteChoice !== 'passphrase' ? 'Leave blank to keep the current phrase' : 'Enter three or more words'}
+            note={<><span className="phrase-feedback" data-ready={review.phraseReady} aria-live="polite">
+              {review.wordCount >= 3 ? '3+ words ready' : !review.phraseRequired ? 'Current passphrase will stay the same.' : review.wordCount === 0 ? 'Use at least 3 words.' : `${review.wordCount} of 3 words. Add ${3 - review.wordCount} more.`}
+            </span><span>Choose something unique. Don’t reuse a password or wallet recovery words.</span></>}/>
         </section>
 
+        <PrivateRecovery sectionId={`${id}-note`} editing={editing} hasRecoveryData={hasRecoveryData}
+          choice={noteChoice} onChoice={choice => { setNoteChoice(choice); invalidateShares(); }}
+          note={note} onNote={value => { setNote(value); invalidateShares(); }}
+          people={beneficiaries.length} needed={needed} onNeeded={value => { setThreshold(value); invalidateShares(); }}
+          onReviewPeople={() => reviewSection('beneficiaries')} makeCards={makeShares} preparing={working === 'shares'}
+          prepared={prepared} sharesSaved={sharesSaved} onSharesSaved={setSharesSaved} error={shareError}/>
+
         {editing && <InlineMessage>Saving replaces all claim tickets, even if the people stay the same. It clears any settlement request, but doesn’t restart your check-in clock.</InlineMessage>}
-        {error && <div ref={errorRef} tabIndex="-1"><InlineMessage kind="error">{error}</InlineMessage></div>}
-        <div className="form-submit"><Button type="submit" variant="primary" trailing="arrow" disabled={locked}>{working && !busy ? 'Preparing…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault'}</Button>{editing && <Button variant="quiet" onClick={onCancel}>Cancel</Button>}</div>
+        {needsBase && <div className="wallet-check"><Icon name="wallet"/><div className="wallet-check-info"><strong>Your wallet is on a different network.</strong><p>Switch to Base Sepolia, then continue with this plan. Your settings won’t change.</p></div></div>}
+        {formError && <div className="submit-error" ref={errorRef} tabIndex="-1">
+          <InlineMessage kind="error" action={<button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => { setError(''); onDismissIssue(); }}><Icon name="close" size={16}/></button>}>
+            {formError}{submissionIssue?.hash && <> <a href={`${CHAINS.baseSepolia.explorer}/tx/${submissionIssue.hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a></>}
+          </InlineMessage>
+        </div>}
+        <div className="form-submit"><SaveButton {...saveButton}/>{editing && <Button variant="quiet" onClick={onCancel}>Cancel</Button>}</div>
       </fieldset>
     </form>
+    <DraftSummary vault={vault} review={review} button={saveButton} summaryId={summaryId} onReview={reviewSection}/>
   </div>;
 }

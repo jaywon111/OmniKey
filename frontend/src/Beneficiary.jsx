@@ -1,10 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { readTicket, toUserError, verifyVaultPassphrase } from './chain';
-import { horizon, parseId, percent } from './model';
+import { parseId, percent } from './model';
 import { decryptPassphraseNote, decryptShardNote, noteMode } from './recovery';
-import { Button, Disclosure, Icon, InlineMessage, PasswordField, SectionHeader, SignalPlot, Time, VaultLookup } from './ui';
+import { vaultReleaseState } from './release.js';
+import { Button, Disclosure, FactList, Icon, InlineMessage, PasswordField, SectionHeader, SignalPlot, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
-import { VaultReadState } from './Vault';
+import { baseClockFacts, ReleaseControl, VaultReadState } from './Vault';
 
 function TicketStatus({ vault, person, initialTicket, onVerified }) {
   const label = useId();
@@ -12,6 +13,7 @@ function TicketStatus({ vault, person, initialTicket, onVerified }) {
   const [state, setState] = useState({ kind: 'idle' });
   const attempt = useRef(0);
   const vaultId = vault.id;
+  const vaultAddress = vault.contractAddress;
   const beneficiaryAddress = person.account;
   const check = React.useCallback(async (input) => {
     const request = ++attempt.current;
@@ -21,7 +23,7 @@ function TicketStatus({ vault, person, initialTicket, onVerified }) {
     catch (err) { setState({ kind: 'error', text: err.message }); return; }
     setState({ kind: 'loading', text: 'Checking the ticket on the test network…' });
     try {
-      const ticket = await readTicket(ticketId, vaultId);
+      const ticket = await readTicket(ticketId, vaultId, vaultAddress);
       if (request !== attempt.current) return;
       if (ticket.status === 'issued' && ticket.owner === beneficiaryAddress) {
         setState({ kind: 'success', text: `Ticket #${ticketId} is issued to this beneficiary’s wallet.` });
@@ -38,7 +40,7 @@ function TicketStatus({ vault, person, initialTicket, onVerified }) {
     } catch (err) {
       if (request === attempt.current) setState({ kind: 'error', text: toUserError(err, 'Couldn’t read the ticket. Try again.') });
     }
-  }, [vaultId, beneficiaryAddress, onVerified]);
+  }, [vaultId, vaultAddress, beneficiaryAddress, onVerified]);
 
   useEffect(() => {
     setValue(initialTicket);
@@ -69,10 +71,10 @@ function Recovery({ vault }) {
   const working = verify.kind === 'loading' || local.kind === 'loading';
 
   async function verifyPhrase() {
-    if (!phrase) { setVerify({ kind: 'error', text: 'Enter the exact passphrase you received.' }); return; }
+    if (!phrase.trim()) { setVerify({ kind: 'error', text: 'Enter the passphrase you received.' }); return; }
     setVerify({ kind: 'loading', text: 'Checking the passphrase…' });
     try {
-      const match = await verifyVaultPassphrase(vault.id, phrase);
+      const match = await verifyVaultPassphrase(vault.id, phrase.trim(), vault.contractAddress);
       setVerify(match ? { kind: 'success', text: 'The passphrase matches this vault.' } : { kind: 'error', text: 'That passphrase doesn’t match. Check the spelling, spaces, and capitals.' });
     } catch (err) {
       setVerify({ kind: 'error', text: toUserError(err, 'Couldn’t check the passphrase right now. Try again.') });
@@ -84,8 +86,8 @@ function Recovery({ vault }) {
     setPrivateNote(null);
     setLocal({ kind: 'loading', text: 'Opening the note on this device…' });
     try {
-      if (mode === 'passphrase' && !phrase) throw new Error('Enter the note’s passphrase above.');
-      const plain = mode === 'passphrase' ? await decryptPassphraseNote(vault.encryptedNote, phrase) : await decryptShardNote(vault.encryptedNote, shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
+      if (mode === 'passphrase' && !phrase.trim()) throw new Error('Enter the note’s passphrase above.');
+      const plain = mode === 'passphrase' ? await decryptPassphraseNote(vault.encryptedNote, phrase.trim()) : await decryptShardNote(vault.encryptedNote, shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
       setPrivateNote(plain);
       setLocal({ kind: 'success', text: 'Note opened on this device.' });
     } catch (err) { setLocal({ kind: 'error', text: err.message || 'The note could not be opened.' }); }
@@ -106,7 +108,7 @@ function Recovery({ vault }) {
 
   return <section className="claim-section">
     <SectionHeader title="Passphrase & private note">These details are separate from any funds the vault sends.</SectionHeader>
-    <PasswordField label="Passphrase" value={phrase} onChange={e => { setPhrase(e.target.value); setVerify({ kind: 'idle' }); setPrivateNote(null); setLocal({ kind: 'idle' }); }} placeholder="Enter the phrase you received" maxLength={256} disabled={working}/>
+    <PasswordField label="Passphrase" value={phrase} onChange={e => { setPhrase(e.target.value); setVerify({ kind: 'idle' }); setPrivateNote(null); setLocal({ kind: 'idle' }); }} placeholder="Enter the phrase you received" disabled={working}/>
     <Disclosure title="Verify against the vault" icon="check" className="disclosure--compact">
       <p>This checks the exact phrase with the network provider. It doesn’t send a transaction or release funds.{mode === 'passphrase' && ' To open the note without sharing the phrase, use Open private note instead.'}</p>
       <Button disabled={working} onClick={verifyPhrase}>Verify passphrase</Button>
@@ -125,19 +127,27 @@ function Recovery({ vault }) {
   </section>;
 }
 
-function ClaimProgress({ vault, onRequest, busy, stale }) {
-  const availableAt = horizon(vault.lastActiveAt, vault.intervalSeconds, vault.graceSeconds).eligible;
-  const eligible = vault.blockTime >= availableAt;
-  const title = vault.status === 3 ? 'Funds released' : vault.status === 4 ? 'Vault closed' : vault.settlementRequested ? 'Release requested' : eligible ? 'Release can be requested' : 'Waiting for the check-in window';
+function ClaimProgress({ vault, release, runTx, locked, refresh, refreshing }) {
+  const [title, description] = {
+    distributed: ['Funds released', 'Base recorded a distribution to the listed wallets. There’s no separate claim to submit.'],
+    closed: ['Vault closed', 'The owner closed the vault. No release can be requested.'],
+    unavailable: ['Automated release unavailable', 'The owner can close this vault to withdraw remaining deposits.'],
+    pending: ['Release pending'],
+    eligible: ['Release can be requested'],
+    grace: ['Grace buffer is open'],
+    waiting: ['Waiting for a check-in'],
+  }[release.kind];
   return <section className="claim-progress" aria-label="Release status">
-    <div className="minor-label"><Icon name="wave" size={17}/> Release status</div><h2>{title}</h2>
-    <p>{vault.status === 3 ? 'The vault recorded a distribution to the listed wallets. There’s no separate claim to submit.' : vault.status === 4 ? 'The owner closed the vault. No release can be requested.' : vault.settlementRequested ? 'Base Sepolia has recorded the request. Funds move only if the authorized callback completes.' : eligible ? 'Anyone can request release now. The request itself does not move funds.' : <>If the owner hasn’t checked in, release can be requested from <Time seconds={availableAt}/>.</>}</p>
-    {vault.status < 3 && eligible && !vault.settlementRequested && <Button variant="primary" trailing="arrow" disabled={busy || stale} onClick={onRequest}>Request release</Button>}
+    <div className="minor-label"><Icon name="wave" size={17}/> Release status</div><h2 aria-live="polite">{title}</h2>
+    {description ? <p>{description}</p> : <ReleaseControl vault={vault} release={release} runTx={runTx} locked={locked} refresh={refresh} primary/>}
+    <FactList items={baseClockFacts(vault, release)}/>
+    <Button variant="quiet" icon="refresh" onClick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh status'}</Button>
   </section>;
 }
 
-function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, runTx, busy, stale, refresh }) {
+function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, runTx, busy, stale, refresh, refreshing }) {
   const [verified, setVerified] = useState('');
+  const release = vaultReleaseState(vault);
   const person = vault.beneficiaries[index];
   const fromReceipt = tickets.length === vault.beneficiaries.length && tickets[index]?.account === person.account ? String(tickets[index].id) : '';
   const suggestedTicket = ticket || fromReceipt;
@@ -148,10 +158,10 @@ function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, 
         {account && account !== person.account && <small>This share is listed for a different wallet than the one you connected.</small>}
       </div>
       <BeneficiaryCard vault={vault} index={index} ticket={verified}/>
-      <ClaimProgress vault={vault} busy={busy} stale={stale} onRequest={() => runTx({ send: (_signer, contract) => contract.requestSettlement(vault.id), success: 'Release requested. This does not confirm a distribution.', after: refresh })}/>
+      <ClaimProgress vault={vault} release={release} runTx={runTx} locked={busy || stale || refreshing} refresh={refresh} refreshing={refreshing}/>
     </div>
     <div className="claim-body">
-      <section className="claim-section claim-person"><SectionHeader title="Receiving your share">At release, the vault sends funds to the listed wallets. There’s no separate transaction to collect your share.</SectionHeader></section>
+      {release.kind !== 'unavailable' && release.kind !== 'closed' && <section className="claim-section claim-person"><SectionHeader title="Receiving your share">When Base completes a payout, the vault sends funds to the listed wallets. There’s no separate transaction to collect your share.</SectionHeader></section>}
       <TicketStatus vault={vault} person={person} initialTicket={suggestedTicket} onVerified={setVerified}/>
       <Recovery key={vault.encryptedNote} vault={vault}/>
     </div>
@@ -170,7 +180,7 @@ export default function BeneficiaryView({ id, person, ticket, tickets, vault, lo
     </div> : <>
       <div className="claim-switch"><div className="vault-ref"><Icon name="lock" size={17}/> <strong className="break-anywhere">Vault #{id}</strong></div><VaultLookup key={id} currentId={id} onOpen={onOpen} heading="Open another vault" compact/></div>
       {person !== null && validPerson === null && <InlineMessage>The beneficiary in this link is no longer listed at that position. Confirm the current details with the vault owner.</InlineMessage>}
-      <BeneficiaryDetails key={`${id}/${index}/${vault.beneficiaries[index]?.account}`} vault={vault} index={index} ticket={validPerson === null && person !== null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error'} refresh={refresh}/>
+      <BeneficiaryDetails key={`${vault.contractAddress}/${id}/${index}/${vault.beneficiaries[index]?.account}`} vault={vault} index={index} ticket={validPerson === null && person !== null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error'} refresh={refresh} refreshing={load.kind === 'refreshing'}/>
     </>}
   </>;
 }

@@ -3,21 +3,7 @@ import { beneficiaryHandoff } from './handoff';
 import { percent } from './model';
 import { noteMode } from './recovery';
 import { Button, Disclosure, FactList, Mark } from './ui';
-
-async function copyText(text) {
-  if (navigator.clipboard?.writeText) {
-    try { await navigator.clipboard.writeText(text); return; } catch { /* embedded previews may block clipboard access */ }
-  }
-  const previous = document.activeElement;
-  const field = document.createElement('textarea');
-  field.value = text;
-  field.readOnly = true;
-  field.className = 'clipboard-fallback';
-  document.body.append(field);
-  field.select();
-  try { if (!document.execCommand('copy')) throw new Error('Clipboard unavailable'); }
-  finally { field.remove(); previous?.focus({ preventScroll: true }); }
-}
+import { copyText } from './clipboard';
 
 export default function BeneficiaryCard({ vault, index = null, ticket = '' }) {
   const headingId = useId();
@@ -26,6 +12,8 @@ export default function BeneficiaryCard({ vault, index = null, ticket = '' }) {
   const shareBps = index !== null ? vault.beneficiaries[index].shareBps : undefined;
   const { title, summary, url, text, schedule, vaultNetwork } = beneficiaryHandoff(window.location, {
     id: vault.id,
+    contractAddress: vault.contractAddress,
+    releaseVersion: vault.releaseVersion,
     intervalSeconds: vault.intervalSeconds,
     graceSeconds: vault.graceSeconds,
     mode: noteMode(vault.encryptedNote),
@@ -64,7 +52,7 @@ export default function BeneficiaryCard({ vault, index = null, ticket = '' }) {
       <p className="microcopy">Includes the vault link, timing, and steps for tickets and private recovery. Send passphrases and recovery shares separately, in private.</p>
       <div className="share-feedback" role="status">{notice}</div>
       {manualCopy ? <textarea rows={8} className="copy-details" readOnly aria-label="Shareable summary" value={text} onFocus={event => event.currentTarget.select()}/>
-        : <Disclosure title="Preview summary" className="disclosure--compact card-preview"><pre>{summary}</pre><a href={url}>Open beneficiary view <span aria-hidden="true">↗</span></a></Disclosure>}
+        : <Disclosure title="Preview summary" className="disclosure--compact card-preview"><pre>{summary}</pre><a href={url}>Open Claim <span aria-hidden="true">↗</span></a></Disclosure>}
     </div>
   </section>;
 }

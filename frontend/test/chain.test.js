@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { Interface, JsonRpcSigner, ZeroAddress, ZeroHash } from "ethers";
+import { Interface, JsonRpcSigner, ZeroAddress, ZeroHash, toQuantity } from "ethers";
 import { CHAINS, REACTIVE_ABI, VAULT_ABI } from "../src/config.js";
 import {
-  creationFromReceipt, getVaultSigner, getWalletProvider, mintedTickets, readTicket,
-  readVault, readWatcher, requireToken, toUserError, tokenFor, vaultFor, verifyVaultPassphrase,
+  creationFromReceipt, describeTransactionError, getVaultSigner, getWalletProvider, mintedTickets, readTicket,
+  readVault, readWalletChainId, readWatcher, requireToken, submitVaultCreation, switchVaultNetwork, toUserError,
+  tokenFor, vaultFor, verifyVaultPassphrase,
 } from "../src/chain.js";
 
 const BASE = CHAINS.baseSepolia;
@@ -154,7 +155,10 @@ test("readVault uses one Base snapshot, distinct vault/beneficiary ownership and
   });
   assert.deepEqual(await readVault(VAULT_ID.toString()), {
     id: VAULT_ID, owner: OWNER, intervalSeconds: 600, graceSeconds: 120, lastActiveAt: 123,
-    sweepAllApproved: true, status: 1, ethEscrowed: 19n, settlementRequested: true, blockTime: Number(TIMESTAMP),
+    sweepAllApproved: true, status: 1, ethEscrowed: 19n,
+      contractAddress: '0x0f193B7DAbBF55229742a422f5e9Ab2256cFBF11', settlementRequested: true,
+      releaseVersion: 0,
+      retryAt: 0, blockTime: Number(TIMESTAMP),
     encryptedNote: NOTE, beneficiaries: [
       { account: HEIR, shareBps: 7000, encryptedShard: "0xbeef" },
       { account: OTHER, shareBps: 3000, encryptedShard: "0x" },
@@ -214,7 +218,7 @@ test("Lasna diagnostics are independent and report inactive/default monitor tele
   });
   assert.deepEqual(await readWatcher(VAULT_ID), {
     id: VAULT_ID, blockTime: Number(TIMESTAMP), originChainId: 84532n, destinationChainId: 84532n,
-    vaultContract: BASE.vaultAddress, callbackRecipient: BASE.vaultAddress, callbackGasLimit: 500_000n, balance: 2n,
+    vaultContract: BASE.vaultAddress, callbackRecipient: BASE.vaultAddress, callbackGasLimit: 500_000n, balance: 2n, matchesDeployment: true,
     monitored: { intervalSeconds: 0n, graceSeconds: 0n, lastActiveAt: 0n, warning80Emitted: false,
       settled: false, active: false },
   });
@@ -370,4 +374,315 @@ test("user-facing error mapping never copies revert data or parameters", () => {
     "Only the vault owner can do this.");
   assert.equal(toUserError({ code: "CALL_EXCEPTION", data: "0x", reason: secret, message: secret }, "Safe fallback"),
     "Safe fallback");
+});
+
+test("wallet chain reads distinguish no wallet from a failed RPC, and standalone switching does not connect", async (t) => {
+  assert.equal(await readWalletChainId(), null);
+  let chain = "0x1";
+  let unavailable = false;
+  const methods = [];
+  useWallet(t, async ({ method, params }) => {
+    methods.push(method);
+    if (method === "eth_chainId") {
+      if (unavailable) throw { message: "Internal JSON-RPC error.", data: { originalError: { reason: "Wallet RPC is offline" } } };
+      return chain;
+    }
+    if (method === "eth_accounts") return [];
+    if (method === "wallet_switchEthereumChain") {
+      assert.deepEqual(params, [{ chainId: BASE.hexChainId }]);
+      chain = BASE.hexChainId;
+      return null;
+    }
+    assert.fail(`Unexpected wallet method: ${method}`);
+  });
+  assert.equal(await readWalletChainId(), 1);
+  await assert.rejects(getVaultSigner(undefined, { switchNetwork: false }), { code: "WALLET_DISCONNECTED" });
+  assert.equal(await switchVaultNetwork(), BASE.chainId);
+  assert.equal(await readWalletChainId(), BASE.chainId);
+  unavailable = true;
+  await assert.rejects(readWalletChainId(), (error) => {
+    assert.equal(error.code, "WALLET_ERROR");
+    assert.match(describeTransactionError(error, { action: "connect" }), /Wallet RPC is offline/);
+    return true;
+  });
+  assert.deepEqual(methods.filter((method) => !["eth_accounts", "eth_chainId"].includes(method)), ["wallet_switchEthereumChain"]);
+});
+
+test("standalone switch rechecks that the chain and expected account really stayed selected", async (t) => {
+  let chain = "0x1";
+  let account = OWNER;
+  let actuallySwitch = false;
+  useWallet(t, async ({ method }) => {
+    if (method === "eth_accounts") return [account];
+    if (method === "eth_chainId") return chain;
+    if (method === "wallet_switchEthereumChain") {
+      if (actuallySwitch) { chain = BASE.hexChainId; account = OTHER; }
+      return null;
+    }
+    assert.fail(`Unexpected wallet method: ${method}`);
+  });
+  await assert.rejects(switchVaultNetwork(OWNER), { code: "WALLET_WRONG_CHAIN" });
+  actuallySwitch = true;
+  await assert.rejects(switchVaultNetwork(OWNER), { code: "WALLET_ACCOUNT_CHANGED" });
+});
+
+const CREATE_FIELDS = {
+  interval: 60n, grace: 30n, passphraseHash: `0x${"9c".repeat(32)}`, encryptedNote: NOTE,
+  sweep: true, accounts: [HEIR, OTHER], shares: [7000, 3000], shards: ["0xbeef", "0x"], value: 123n,
+};
+const CREATE_GAS = 220_000n;
+const GAS_PRICE = 5n;
+const TX_HASH = `0x${"a2".repeat(32)}`;
+
+function useCreationWallet(t, overrides = {}) {
+  const calls = [];
+  const publicRequests = t.mock.method(globalThis, "fetch", () => assert.fail("Creation must preflight through the selected wallet"));
+  t.after(() => assert.equal(publicRequests.mock.callCount(), 0));
+  useWallet(t, async (request) => {
+    const { method, params } = request;
+    calls.push(request);
+    if (Object.hasOwn(overrides, method)) return overrides[method](params);
+    switch (method) {
+      case "eth_accounts": return [OWNER];
+      case "eth_chainId": return BASE.hexChainId;
+      case "eth_getCode":
+        assert.ok([BASE.vaultAddress.toLowerCase(), TOKEN_ADDRESS].includes(params[0]));
+        assert.equal(params[1], "latest");
+        return "0x6000";
+      case "eth_getBalance":
+        assert.deepEqual(params, [OWNER, "latest"]);
+        return "0x10000000";
+      case "eth_estimateGas": return toQuantity(CREATE_GAS);
+      case "eth_gasPrice": return toQuantity(GAS_PRICE);
+      default: assert.fail(`Unexpected wallet method: ${method}`);
+    }
+  });
+  return calls;
+}
+
+function assertNoCreationPrompt(calls) {
+  assert.ok(calls.every(({ method }) => !["eth_sendTransaction", "eth_requestAccounts", "wallet_switchEthereumChain", "wallet_addEthereumChain"].includes(method)));
+}
+
+test("creation preflights and sends the exact 60n/30n Quick Test calldata and returns the hash before wallet indexing", async (t) => {
+  let rpcReceipt = null;
+  const calls = useCreationWallet(t, {
+    eth_sendTransaction: () => TX_HASH,
+    eth_getTransactionReceipt: (params) => {
+      assert.deepEqual(params, [TX_HASH]);
+      return rpcReceipt;
+    },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  const response = await submitVaultCreation(signer, { ...CREATE_FIELDS, listedTokens: [TOKEN_ADDRESS] });
+  assert.equal(response.hash, TX_HASH);
+  assert.ok(calls.every(({ method }) => !["eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_blockNumber"].includes(method)));
+
+  const estimates = calls.filter(({ method }) => method === "eth_estimateGas");
+  assert.equal(estimates.length, 1);
+  const [estimated] = estimates[0].params;
+  const sent = calls.filter(({ method }) => method === "eth_sendTransaction");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].params, [{ ...estimated, gas: toQuantity(CREATE_GAS), chainId: BASE.hexChainId }]);
+  assert.equal(estimated.from, OWNER);
+  assert.equal(estimated.to, BASE.vaultAddress.toLowerCase());
+  assert.equal(BigInt(estimated.value), CREATE_FIELDS.value);
+  const decoded = VAULT.parseTransaction(estimated);
+  assert.equal(decoded.name, "createVault");
+  assert.deepEqual(decoded.args.toArray(true), [60n, 30n, CREATE_FIELDS.passphraseHash, NOTE, true,
+    [HEIR, OTHER], [7000n, 3000n], ["0xbeef", "0x"], [TOKEN_ADDRESS]]);
+  assert.ok(calls.some(({ method, params }) => method === "eth_getCode" && params[0] === TOKEN_ADDRESS));
+  assert.ok(calls.findIndex(({ method }) => method === "eth_gasPrice") < calls.indexOf(sent[0]));
+
+  assert.equal(await response.wait(0, 500), null);
+  const event = (name, values) => ({ address: BASE.vaultAddress, ...VAULT.encodeEventLog(name, values) });
+  rpcReceipt = { transactionHash: TX_HASH, blockNumber: BLOCK, status: "0x1", logs: [
+    event("Transfer", [ZeroAddress, HEIR, 1n]), event("Transfer", [ZeroAddress, OTHER, 2n]),
+    event("VaultCreated", [VAULT_ID, OWNER, 60n, 30n, 2n, CREATE_FIELDS.passphraseHash]),
+  ] };
+  const receipt = await response.wait(1, 500);
+  assert.equal(receipt.hash, TX_HASH);
+  assert.equal(receipt.status, 1);
+  assert.deepEqual(creationFromReceipt(receipt), { id: VAULT_ID, tickets: [{ id: 1n, account: HEIR }, { id: 2n, account: OTHER }] });
+});
+
+test("a failed receipt is retained and a decoded same-block creation replay is labeled diagnostic", async (t) => {
+  const data = VAULT.encodeErrorResult("InvalidBeneficiaries");
+  let replayCanDecode = true;
+  const calls = useCreationWallet(t, {
+    eth_sendTransaction: () => TX_HASH,
+    eth_getTransactionReceipt: () => ({ transactionHash: TX_HASH, blockNumber: BLOCK, status: "0x0", logs: [] }),
+    eth_call: () => { throw { code: -32603, data: replayCanDecode ? data : "0x", message: "execution reverted" }; },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  const response = await submitVaultCreation(signer, CREATE_FIELDS);
+  await assert.rejects(response.wait(1, 500), (error) => {
+    assert.equal(error.receipt.hash, TX_HASH);
+    assert.equal(error.receipt.status, 0);
+    assert.match(describeTransactionError(error), /Diagnostic replay at the receipt block \(not the original failure\): InvalidBeneficiaries\(\)/);
+    return true;
+  });
+  const [estimate] = calls.find(({ method }) => method === "eth_estimateGas").params;
+  assert.deepEqual(calls.find(({ method }) => method === "eth_call").params, [estimate, BLOCK]);
+  replayCanDecode = false;
+  await assert.rejects(response.wait(1, 500), (error) => {
+    assert.equal(error.receipt.status, 0);
+    assert.match(describeTransactionError(error), /The receipt does not include a revert reason/);
+    return true;
+  });
+  assert.equal(calls.filter(({ method }) => method === "eth_sendTransaction").length, 1);
+});
+
+test("verification and creation with a stale chain reject without switching, simulating or sending", async (t) => {
+  let chain = "0x1";
+  const calls = useCreationWallet(t, { eth_chainId: () => chain });
+  await assert.rejects(getVaultSigner(OWNER, { switchNetwork: false }), { code: "WALLET_WRONG_CHAIN" });
+  chain = BASE.hexChainId;
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  chain = "0x1";
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), { code: "WALLET_WRONG_CHAIN" });
+  assert.ok(calls.every(({ method }) => ["eth_chainId", "eth_accounts"].includes(method)));
+});
+
+for (const changed of ["chain", "account"]) {
+  test(`creation does not prompt if the wallet ${changed} changes during preflight`, async (t) => {
+    let chain = BASE.hexChainId;
+    let account = OWNER;
+    const calls = useCreationWallet(t, {
+      eth_chainId: () => chain,
+      eth_accounts: () => [account],
+      eth_gasPrice: () => {
+        if (changed === "chain") chain = "0x1";
+        else account = OTHER;
+        return toQuantity(GAS_PRICE);
+      },
+    });
+    const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+    await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), {
+      code: changed === "chain" ? "WALLET_WRONG_CHAIN" : "WALLET_ACCOUNT_CHANGED",
+    });
+    assertNoCreationPrompt(calls);
+  });
+}
+
+test("creation decodes estimate-gas ERC721InvalidReceiver from a smart-wallet beneficiary without prompting", async (t) => {
+  const receiver = VAULT.encodeErrorResult("ERC721InvalidReceiver", [HEIR]);
+  const calls = useCreationWallet(t, {
+    eth_estimateGas: () => { throw { code: -32603, message: "Internal JSON-RPC error.",
+      data: { originalError: { code: 3, message: "execution reverted", data: { data: receiver } } } }; },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    const description = describeTransactionError(error, { action: "createVault" });
+    assert.match(description, /ERC721InvalidReceiver\(address receiver = 0x2222222222222222222222222222222222222222\)/);
+    assert.match(description, /cannot receive the ERC-721 claim ticket/);
+    assert.ok(!description.includes(receiver));
+    return true;
+  });
+  assertNoCreationPrompt(calls);
+  assert.ok(calls.every(({ method }) => method !== "eth_call"), "No need to call again if the estimate returned a known revert");
+});
+
+test("creation repeats the exact call statically when a wallet drops estimate revert data", async (t) => {
+  const revertReason = "Receiver refused to accept the claim ticket";
+  const calls = useCreationWallet(t, {
+    eth_estimateGas: () => { throw { code: -32603, message: "Internal JSON-RPC error." }; },
+    eth_call: () => { throw { code: 3, message: "execution reverted", data: VAULT.encodeErrorResult("0x08c379a0", [revertReason]) }; },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    assert.match(describeTransactionError(error), /Error\(string\): Receiver refused to accept the claim ticket/);
+    return true;
+  });
+  const [estimate] = calls.find(({ method }) => method === "eth_estimateGas").params;
+  assert.deepEqual(calls.find(({ method }) => method === "eth_call").params, [estimate, "latest"]);
+  assert.deepEqual(VAULT.parseTransaction(estimate).args[8].toArray(), []);
+  assertNoCreationPrompt(calls);
+});
+
+test("creation does not guess a fee or prompt when a mobile wallet can simulate but not estimate gas", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_estimateGas: () => { throw { code: 4200, data: { originalError: { message: "This wallet cannot estimate gas for contract calls" } } }; },
+    eth_call: () => VAULT.encodeFunctionResult("createVault", [VAULT_ID]),
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    assert.equal(error.code, "VAULT_CREATION_ESTIMATE_FAILED");
+    assert.match(describeTransactionError(error), /This wallet cannot estimate gas for contract calls/);
+    return true;
+  });
+  assert.ok(calls.some(({ method }) => method === "eth_call"));
+  assertNoCreationPrompt(calls);
+});
+
+test("creation checks the vault and optional listed token bytecode before submitting", async (t) => {
+  let vaultCode = "0x";
+  const calls = useCreationWallet(t, { eth_getCode: ([address]) => address === TOKEN_ADDRESS ? "0x" : vaultCode });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), { code: "VAULT_NOT_DEPLOYED" });
+  vaultCode = "0x6000";
+  await assert.rejects(submitVaultCreation(signer, { ...CREATE_FIELDS, listedTokens: [TOKEN_ADDRESS] }), { code: "TOKEN_NO_CODE" });
+  assert.ok(calls.every(({ method }) => method !== "eth_estimateGas"));
+  assertNoCreationPrompt(calls);
+});
+
+test("an unsupported wallet code probe can fall back to a successful static creation simulation", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_getCode: () => { throw { code: 4200, message: "The wallet does not support eth_getCode" }; },
+    eth_call: () => VAULT.encodeFunctionResult("createVault", [VAULT_ID]),
+    eth_sendTransaction: () => TX_HASH,
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  assert.equal((await submitVaultCreation(signer, CREATE_FIELDS)).hash, TX_HASH);
+  const [estimate] = calls.find(({ method }) => method === "eth_estimateGas").params;
+  assert.deepEqual(calls.find(({ method }) => method === "eth_call").params, [estimate, "latest"]);
+});
+
+test("creation refuses a wallet that covers the deposit but not the estimated native fee", async (t) => {
+  const balance = CREATE_FIELDS.value + CREATE_GAS * GAS_PRICE - 1n;
+  const calls = useCreationWallet(t, { eth_getBalance: () => toQuantity(balance) });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    assert.equal(error.code, "INSUFFICIENT_FUNDS");
+    assert.match(describeTransactionError(error), /insufficient Base Sepolia ETH.*network fee/i);
+    return true;
+  });
+  assert.ok(calls.some(({ method }) => method === "eth_gasPrice"));
+  assertNoCreationPrompt(calls);
+});
+
+test("a declined creation prompt preserves the nested wallet reason and never retries", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_sendTransaction: () => { throw { code: -32603, message: "Internal JSON-RPC error.",
+      data: { originalError: { code: "4001", reason: "Confirmation dismissed in the wallet app" } } }; },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    assert.equal(error.code, "ACTION_REJECTED");
+    assert.match(describeTransactionError(error), /declined in your wallet.*Confirmation dismissed in the wallet app/);
+    return true;
+  });
+  assert.equal(calls.filter(({ method }) => method === "eth_sendTransaction").length, 1);
+});
+
+test("write errors decode typed Vault errors and Solidity panic codes but redact transport diagnostics", () => {
+  const panic = VAULT.encodeErrorResult("0x4e487b71", [0x11]);
+  const detail = describeTransactionError({ info: { error: { data: { originalError: { data: panic } } } } });
+  assert.match(detail, /Panic\(uint256 0x11\).*overflowed or underflowed/);
+  assert.ok(!detail.includes(panic));
+  assert.match(describeTransactionError({ data: VAULT.encodeErrorResult("InsufficientFunds", [5n, 2n]) }),
+    /InsufficientFunds\(uint256 required_ = 5, uint256 available_ = 2\)/);
+
+  const phrase = "mock sensitive diagnostic phrase";
+  const data = `0x${"a1".repeat(2_000)}`;
+  const error = { code: "UNKNOWN_ERROR", message: `could not coalesce error (payload={"data":"${data}"})`,
+    transaction: { data, passphrase: phrase }, stack: phrase, cause: { data: { originalError: {
+      message: `A mobile wallet session expired (hash=${TX_HASH}; passphrase=${phrase})\n    at someStackFrame`,
+    } } } };
+  const description = describeTransactionError(error, { fallback: "Couldn’t create the vault." });
+  assert.match(description, /A mobile wallet session expired/);
+  for (const privateText of [data, TX_HASH, phrase, "someStackFrame", "could not coalesce error"]) {
+    assert.ok(!description.includes(privateText));
+  }
+  assert.ok(describeTransactionError({ message: "x".repeat(10_000) }).length < 300);
 });

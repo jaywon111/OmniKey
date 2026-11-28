@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { fileURLToPath } from "node:url";
+import { defineConfig, searchForWorkspaceRoot } from "vite";
 import react from "@vitejs/plugin-react";
 
 export default defineConfig({
@@ -6,6 +7,7 @@ export default defineConfig({
   server: {
     host: "0.0.0.0",
     port: 5173,
+    fs: { allow: [searchForWorkspaceRoot(new URL('.', import.meta.url).pathname), fileURLToPath(new URL('../deployments.json', import.meta.url))] },
     proxy: {
       "/rpc/base": {
         target: "https://sepolia.base.org",
