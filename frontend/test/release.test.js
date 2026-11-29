@@ -17,10 +17,16 @@ test('release becomes eligible on Base at the end of the saved check-in and grac
   assert.equal(read({ blockTime: 1060, graceSeconds: 0 }).canRequest, true);
 });
 
-test('passing the warning point does not mean a warning has been recorded on Base', () => {
-  assert.equal(read({ blockTime: 1048 }).warningRecorded, false);
+test('the 80% alert uses the confirmed clock independently of a recorded Base warning', () => {
+  assert.equal(read({ blockTime: 1047 }).warningVisible, false);
+  const atWarning = read({ blockTime: 1048 });
+  assert.equal(atWarning.warningVisible, true);
+  assert.equal(atWarning.warningRecorded, false);
   assert.equal(read({ blockTime: 1048, status: 1 }).warningRecorded, true);
   assert.equal(read({ blockTime: 1090, status: 1 }).canRequest, true);
+  assert.equal(read({ blockTime: 1049, lastActiveAt: 1049 }).warningVisible, false);
+  assert.equal(read({ blockTime: 1048, releaseVersion: 0 }).warningVisible, true);
+  assert.equal(read({ blockTime: 1090, status: 3 }).warningVisible, false);
 });
 
 test('a confirmed request stays pending and can be retried starting at its Base cooldown boundary', () => {

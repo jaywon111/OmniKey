@@ -48,11 +48,11 @@ function SaveButton({ needsBase, onSwitchNetwork, locked, available, submitLabel
 
 function DraftSummary({ vault, review, button, summaryId, onReview }) {
   const { clock, deposit, shareTotal, sharesBalanced, issue } = review;
-  const heading = !button.available ? 'Preview your plan' : issue ? 'One step at a time' : button.needsBase ? 'Switch networks to continue' : vault ? 'Ready to save' : 'Ready to create';
-  const hint = !button.available ? 'New vaults open once automated release is live.' : issue?.text ?? (button.needsBase ? 'Your wallet needs Base Sepolia for this vault.' : 'Review and confirm this plan in your wallet.');
+  const heading = !button.available ? 'Preview your plan' : issue ? 'Needs your attention' : button.needsBase ? 'Switch networks to continue' : vault ? 'Ready to save' : 'Ready to create';
+  const hint = !button.available ? 'Vault creation isn’t available yet.' : issue?.text ?? (button.needsBase ? 'Select Base Sepolia in your wallet.' : 'Confirm these settings in your wallet.');
   return <aside className="plan-aside" id={summaryId} aria-labelledby={`${summaryId}-heading`}>
     <section className="plan-summary">
-      <div className="summary-heading"><h2 id={`${summaryId}-heading`}>Live vault summary</h2><span>Updates as you edit</span></div>
+      <div className="summary-heading"><h2 id={`${summaryId}-heading`}>Live vault summary</h2><Icon name="vault" size={20}/></div>
       <FactList items={[
         ['Check-in every', clock ? durationText(clock.interval, 4) : '—'],
         ['Grace buffer', clock ? durationText(clock.grace, 4) : '—'],
@@ -70,13 +70,13 @@ function DraftSummary({ vault, review, button, summaryId, onReview }) {
   </aside>;
 }
 
-export default function Setup({ vault = null, onSave, busy, account, needsBase, onSwitchNetwork, submissionIssue, onDismissIssue, onCancel, creationAvailable }) {
+export default function Setup({ vault = null, onSave, busy, account, needsBase, onSwitchNetwork, submissionIssue, onResolveCreation, onDismissIssue, onCancel, creationAvailable }) {
   const editing = !!vault;
   const available = editing || creationAvailable;
   const previousMode = noteMode(vault?.encryptedNote);
   const hasRecoveryData = previousMode !== 'none' || vault?.beneficiaries.some(row => row.encryptedShard !== '0x');
   const [clockDraft, setClockDraft] = useState(() => ({ timing: timingFor(vault), beforeQuick: null }));
-  const [previewStart] = useState(() => vault?.lastActiveAt ?? Math.floor(Date.now() / 1_000));
+  const [previewStart] = useState(() => vault?.releaseVersion === 0 ? vault.lastActiveAt : vault?.blockTime ?? Math.floor(Date.now() / 1_000));
   const rowCounter = useRef(vault?.beneficiaries.length ?? 1);
   const [beneficiaries, setBeneficiaries] = useState(() => vault?.beneficiaries.map((row, key) => ({ key, account: row.account, share: String(row.shareBps / 100) })) ?? [{ key: 0, account: '', share: '100' }]);
   const [deposit, setDeposit] = useState('');
@@ -186,25 +186,26 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   }
 
   return <div className="work-grid">
+    <DraftSummary vault={vault} review={review} button={saveButton} summaryId={summaryId} onReview={reviewSection}/>
     <form className="plan-form" id={formId} onSubmit={submit} noValidate>
       <fieldset disabled={locked} className="form-fields">
         <section className="form-section" id={`${id}-timing`}>
-          <SectionHeader title="When to check in">A check-in restarts the clock. The grace buffer starts if you miss one.</SectionHeader>
+          <SectionHeader title="Check-in schedule" step="01">Check in before the window ends to restart the clock. The grace buffer gives you extra time if you miss it.</SectionHeader>
           <div className="timing-tools">
             <label className="quick-test">
               <span><strong id={`${id}-quick`}>Quick Test</strong><small id={`${id}-quick-hint`}>60s check-in / 30s grace</small></span>
               <input className="switch" type="checkbox" role="switch" aria-labelledby={`${id}-quick`} aria-describedby={`${id}-quick-hint`} checked={!!beforeQuick} onChange={() => setClockDraft(toggleQuickTiming)}/>
             </label>
-            <a className="plan-summary-link" href={`#${summaryId}`}>View summary</a>
+            <a className="plan-summary-link" href={`#${summaryId}`}>Back to summary</a>
           </div>
           <TimingFields timing={timing} onChange={timing => setClockDraft({ timing, beforeQuick: null })}/>
           {review.timingIssue && <InlineMessage kind="error">{review.timingIssue.text}</InlineMessage>}
-          <TimelinePreview source={editing ? 'edit' : 'draft'} start={vault?.lastActiveAt ?? previewStart} interval={review.clock?.interval} grace={review.clock?.grace}
+          <TimelinePreview source={editing ? 'edit' : 'draft'} start={previewStart} interval={review.clock?.interval} grace={review.clock?.grace}
             deposit={review.deposit} shares={review.shares} balanced={review.sharesBalanced} releaseVersion={vault?.releaseVersion}/>
         </section>
 
         <section className="form-section" id={`${id}-beneficiaries`}>
-          <SectionHeader title="Beneficiaries & shares">Who gets your funds? Ask each person for their receiving wallet address.</SectionHeader>
+          <SectionHeader title="Beneficiaries & shares" step="02">Ask each person for their wallet address. The shares must add up to 100%.</SectionHeader>
           <div className="people-editor">
             {beneficiaries.map((row, index) => <div className="person-row" key={row.key}>
               <div className="field person-address"><label htmlFor={`${id}-person-${row.key}`}>Person {index + 1} · wallet address</label><input id={`${id}-person-${row.key}`} placeholder="0x…" value={row.account} onChange={e => updateRow(row.key, 'account', e.target.value)} autoCapitalize="none" spellCheck="false" maxLength={64}/></div>
@@ -220,7 +221,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         </section>
 
         <section className="form-section" id={`${id}-deposit`}>
-          <SectionHeader title={editing ? 'Token settings' : 'What to put aside'}>{editing ? 'Add deposits or list more tokens from My vault.' : 'Start with test ETH now, or leave the amount blank and add funds later.'}</SectionHeader>
+          <SectionHeader title={editing ? 'Token settings' : 'Test funds'} step="03">{editing ? 'Add funds or list more tokens from My Vault.' : 'Add test ETH now, or leave this blank and add funds later.'}</SectionHeader>
           {!editing && <div className="field field--short">
             <label htmlFor={`${id}-eth`}>ETH deposit</label>
             <div className="input-suffix"><input id={`${id}-eth`} inputMode="decimal" value={deposit} onChange={e => setDeposit(e.target.value)} placeholder="0.00" maxLength={79} aria-invalid={!!review.depositIssue} aria-describedby={`${id}-eth-help`}/><span aria-hidden="true">ETH</span></div>
@@ -233,7 +234,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         </section>
 
         <section className="form-section" id={`${id}-recovery`}>
-          <SectionHeader title="Vault passphrase">Share this phrase privately so beneficiaries can confirm this vault. It doesn’t release funds.</SectionHeader>
+          <SectionHeader title="Vault passphrase" step="04">Choose words to share privately. They let beneficiaries confirm the vault and won’t move funds.</SectionHeader>
           <PassphraseField label={review.phraseRequired ? 'Passphrase' : 'Passphrase (optional)'} value={phrase} placeholder="Enter three or more words"
             onChange={e => setPhrase(e.target.value)} aria-invalid={review.wordCount > 0 && !review.phraseReady ? true : undefined}
             note={<><span className="phrase-feedback" data-ready={review.wordCount >= 3} aria-live="polite">
@@ -248,16 +249,20 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
           onReviewPeople={() => reviewSection('beneficiaries')} makeCards={makeShares} preparing={working === 'shares'}
           prepared={prepared} sharesSaved={sharesSaved} onSharesSaved={setSharesSaved} error={shareError}/>
 
-        {editing && <InlineMessage>Saving replaces all claim tickets, even if the people stay the same. It clears any settlement request, but doesn’t restart your check-in clock.</InlineMessage>}
+        {editing && <InlineMessage>Saving replaces all claim tickets, even if the people stay the same. {vault.releaseVersion === 1
+          ? 'It restarts the check-in clock and clears any release request.'
+          : 'It doesn’t change when you last checked in.'}</InlineMessage>}
         {needsBase && <div className="wallet-check"><Icon name="wallet"/><div className="wallet-check-info"><strong>Your wallet is on a different network.</strong><p>Switch to Base Sepolia, then continue with this plan. Your settings won’t change.</p></div></div>}
         {formError && <div className="submit-error" ref={errorRef} tabIndex="-1">
           <InlineMessage kind="error" action={<button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => { setError(''); onDismissIssue(); }}><Icon name="close" size={16}/></button>}>
-            {formError}{submissionIssue?.hash && <> <a href={`${CHAINS.baseSepolia.explorer}/tx/${submissionIssue.hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a></>}
+            {formError}{submissionIssue?.hash && <div className="button-row notice-tools">
+              <a className="receipt-link" href={`${CHAINS.baseSepolia.explorer}/tx/${submissionIssue.hash}`} target="_blank" rel="noreferrer">View receipt <Icon name="upRight" size={15}/></a>
+              {onResolveCreation && <Button variant="quiet" onClick={onResolveCreation}>Find created vault</Button>}
+            </div>}
           </InlineMessage>
         </div>}
         <div className="form-submit"><SaveButton {...saveButton}/>{editing && <Button variant="quiet" onClick={onCancel}>Cancel</Button>}</div>
       </fieldset>
     </form>
-    <DraftSummary vault={vault} review={review} button={saveButton} summaryId={summaryId} onReview={reviewSection}/>
   </div>;
 }

@@ -22,6 +22,9 @@ const icons = {
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
   terminal: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
   ticket: <path d="M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 1 0 0-4zm11 0v2m0 2v2m0 2v2"/>,
+  search: <><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></>,
+  vault: <><rect x="4" y="5" width="16" height="14" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M12 9v1m0 4v1m-3-3h1m4 0h1"/></>,
+  receipt: <><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6m-6 4h6"/></>,
 };
 
 export function Icon({ name, size = 18, className = '' }) {
@@ -37,61 +40,26 @@ export function Mark({ size = 32 }) {
   </svg>;
 }
 
-const polar = (radius, angle) => [255 + Math.cos(angle) * radius, 170 + Math.sin(angle) * radius];
-const plotTicks = Array.from({ length: 96 }, (_, i) => {
-  const angle = i * Math.PI / 48;
-  return `M${polar(i % 8 === 0 ? 147 : 151, angle).join(' ')}L${polar(155, angle).join(' ')}`;
-});
-
-export function SignalPlot() {
-  const id = useId();
-  const point = polar(129, -Math.PI / 3);
-  return <svg className="signal-plot" viewBox="0 0 470 340" fill="none" aria-hidden="true" focusable="false">
-    <defs>
-      <pattern id={`${id}-grid`} width="25" height="25" patternUnits="userSpaceOnUse"><path d="M25 0H0V25" stroke="var(--diagram-grid)" strokeWidth=".65"/></pattern>
-      <radialGradient id={`${id}-fade`} gradientTransform="translate(255 170) scale(215)" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse"><stop stopColor="white"/><stop offset="1" stopColor="white" stopOpacity="0"/></radialGradient>
-      <mask id={`${id}-field`}><path d="M0 0h470v340H0z" fill={`url(#${id}-fade)`}/></mask>
-    </defs>
-    <path d="M0 0h470v340H0z" fill={`url(#${id}-grid)`} mask={`url(#${id}-field)`}/>
-    <g stroke="var(--diagram)" opacity=".65" strokeWidth=".8">
-      <path d="M75 170h370M255 5v330" strokeDasharray="2 5"/>
-      <circle cx="255" cy="170" r="168" opacity=".65"/>
-      <circle cx="255" cy="170" r="129"/>
-      <circle cx="255" cy="170" r="104" opacity=".55"/>
-      <circle cx="255" cy="170" r="77" opacity=".55"/>
-      {plotTicks.map((d, i) => <path key={i} d={d} opacity={i % 8 === 0 ? 1 : .7}/>)}
-      <path d="M110 73h12m-6-6v12m279 198h12m-6-6v12M420 113h8m-4-4v8M141 276h8m-4-4v8"/>
-    </g>
-    <path d={`M255 41A129 129 0 0 1 ${point.join(' ')}L${polar(168, -Math.PI / 3).join(' ')}`} stroke="var(--signal)" strokeOpacity=".85"/>
-    <path d={`M255 170L${point.join(' ')}`} stroke="var(--signal)" strokeOpacity=".42" strokeDasharray="2 5"/>
-    <circle cx={point[0]} cy={point[1]} r="12" fill="var(--signal)" opacity=".13"/>
-    <circle cx={point[0]} cy={point[1]} r="3.5" fill="var(--signal)"/>
-    <path d="M255 123 302 170 255 217 208 170 255 123Z" fill="var(--surface)" stroke="var(--diagram)"/>
-    <path d="M255 146 279 170 255 194 231 170 255 146Z" stroke="var(--signal)" strokeWidth="1.2"/>
-    <path d="M255 160v20m-10-10h20" stroke="var(--signal)" strokeWidth="1.2"/>
-    <path d="M238 245h34m-25 5h16" stroke="var(--diagram)" strokeWidth=".8"/>
-  </svg>;
-}
-
 export function Button({ children, icon, trailing, variant = 'secondary', className = '', type = 'button', ...props }) {
   return <button type={type} className={`button button--${variant} ${className}`} {...props}>
     {icon && <Icon name={icon}/>}{children}{trailing && <Icon name={trailing}/>}
   </button>;
 }
 
-export function PageHeader({ title, description, action, kicker }) {
-  return <header className="page-heading">
-    <div>
-      {kicker && <span className="page-kicker">{kicker}</span>}
+export function PageHeader({ title, description, action, children, className = '', enter = false }) {
+  return <header className={`page-heading ${className}`} data-enter={enter ? '' : undefined}>
+    <div className="page-heading-copy">
       <h1 tabIndex="-1" id="page-title">{title}</h1>
-      <p>{description}</p>
+      {description && <p className="page-description">{description}</p>}
+      {children}
     </div>
     {action && <div className="page-action">{action}</div>}
   </header>;
 }
 
-export function SectionHeader({ title, children, action }) {
+export function SectionHeader({ title, children, action, step }) {
   return <div className="section-heading">
+    {step && <span className="section-index" aria-hidden="true">{step}</span>}
     <div><h2>{title}</h2>{children && <p>{children}</p>}</div>
     {action}
   </div>;
@@ -122,31 +90,35 @@ export function Disclosure({ icon, title, hint, children, className = '', ...pro
   </details>;
 }
 
-export function VaultLookup({ currentId, onOpen, heading = 'Open a vault', compact = false, children }) {
+export function VaultLookup({ currentId, onOpen, heading = 'Open a vault', description = 'Use the number from your vault or the link someone shared with you.', compact = false, children }) {
   const [value, setValue] = useState(currentId || '');
   const [error, setError] = useState('');
   const id = useId();
   return <section className={compact ? 'lookup lookup--compact' : 'lookup'} aria-label={heading}>
-    <div className="lookup-heading"><Icon name="lock" size={20}/><h2>{heading}</h2></div>
-    {!compact && <p>Enter the number you received when the vault was created or shared with you.</p>}
+    <div className="lookup-heading"><h2>{heading}</h2></div>
+    {!compact && description && <p>{description}</p>}
     <form onSubmit={(event) => {
       event.preventDefault();
       try { onOpen(parseId(value).toString()); setError(''); } catch (err) { setError(err.message); }
     }}>
-      <label className={compact ? 'sr-only' : 'field-label'} htmlFor={id}>Vault number</label>
+      <label className="field-label" htmlFor={id}>Vault number</label>
       <div className="lookup-input">
-        <input id={id} inputMode="numeric" placeholder="e.g. 12" value={value} maxLength={78} onChange={(event) => { setValue(event.target.value); setError(''); }} aria-invalid={!!error}/>
-        <Button type="submit" trailing="arrow" variant="ink">Open</Button>
+        <input id={id} inputMode="numeric" placeholder="e.g. 12" value={value} maxLength={78} onChange={(event) => { setValue(event.target.value); setError(''); }} aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}/>
+        <Button type="submit" icon="search" variant="secondary">{compact ? 'Open' : 'Open vault'}</Button>
       </div>
-      {error && <small className="error-text" role="alert">{error}</small>}
+      {error && <small id={`${id}-error`} className="error-text" role="alert">{error}</small>}
     </form>
     {children && <div className="lookup-foot">{children}</div>}
   </section>;
 }
 
-export function Time({ seconds }) {
-  const iso = new Date(seconds * 1000).toISOString();
-  return <time dateTime={iso}>{iso.slice(0, 10)} · {iso.slice(11, 19)} UTC</time>;
+const localTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+export function Time({ seconds, local = false }) {
+  const date = new Date(seconds * 1000);
+  const iso = date.toISOString();
+  const exact = `${iso.slice(0, 10)} · ${iso.slice(11, 19)} UTC`;
+  return <time dateTime={iso} title={local ? exact : undefined}>{local ? localTimeFormat.format(date) : exact}</time>;
 }
 
 export function FactList({ items, className = '' }) {

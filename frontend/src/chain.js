@@ -1,6 +1,6 @@
 import {
   BrowserProvider, Contract, FetchRequest, Interface, JsonRpcProvider, JsonRpcSigner,
-  MaxUint256, Network, ZeroAddress, ZeroHash, getAddress, getNumber, getUint, isHexString, solidityPackedKeccak256, toQuantity,
+  MaxUint256, Network, ZeroAddress, ZeroHash, getAddress, getNumber, getUint, isHexString, solidityPackedKeccak256, toQuantity, zeroPadValue,
 } from "ethers";
 import { CHAINS, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor } from "./config.js";
 import { vaultPassphraseHash } from "./passphrase.js";
@@ -55,7 +55,9 @@ const MESSAGES = {
   TOKEN_NO_CODE: "There is no contract at that token address on Base Sepolia.",
   TOKEN_CHECK_FAILED: "Could not check this token on Base Sepolia. Try again shortly.",
   BAD_RECEIPT: "Could not read the confirmed vault transaction receipt.",
-  CREATION_NOT_IDENTIFIED: "The receipt does not uniquely identify a created vault and its tickets.",
+  INVALID_TX_HASH: "This transaction reference is not valid.",
+  RECEIPT_PENDING: "The network hasn’t returned the receipt yet. Try again shortly.",
+  CREATION_NOT_IDENTIFIED: "This receipt doesn’t identify a single vault created on the selected contract.",
   TIMEOUT: "The request timed out. Try again shortly.",
 };
 
@@ -333,116 +335,99 @@ export function mintedTickets(receipt, vaultAddress) {
     from === ZeroAddress && to !== ZeroAddress ? [{ id: tokenId, account: to }] : []);
 }
 
-export function creationFromReceipt(receipt) {
-  const events = receiptEvents(receipt, VAULT_CREATED, 3);
-  const tickets = mintedTickets(receipt);
+export function creationFromReceipt(receipt, vaultAddress) {
+  const events = receiptEvents(receipt, VAULT_CREATED, 3, vaultAddress);
+  const tickets = mintedTickets(receipt, vaultAddress);
   if (events.length !== 1 || events[0].beneficiaryCount !== BigInt(tickets.length)) {
     throw new ChainError("CREATION_NOT_IDENTIFIED");
   }
   return { id: events[0].vaultId, tickets };
 }
 
-
-
+/** Discover recent creations for the connected owner, plus vaults saved on this device. */
 export async function listOwnerVaults(ownerAddress, vaultAddress = BASE.vaultAddress) {
-  let normalizedOwner;
-  try {
-    normalizedOwner = getAddress(ownerAddress).toLowerCase();
-  } catch {
-    return [];
-  }
-  const deployment = knownDeployment(vaultAddress);
-  const targetAddress = deployment.baseSepolia.vaultAddress;
+  let owner;
+  try { owner = getAddress(ownerAddress); } catch { return []; }
+  const targetAddress = knownDeployment(vaultAddress).baseSepolia.vaultAddress;
   const expected = targetAddress.toLowerCase();
   const candidateIds = new Set();
+  const ownerTopic = zeroPadValue(owner, 32).toLowerCase();
 
   try {
     const saved = JSON.parse(globalThis.localStorage?.getItem("omnikey.recentTxs.v1") || "[]");
-    if (Array.isArray(saved)) {
-      for (const item of saved) {
-        if (item?.vaultId && /^d+$/.test(String(item.vaultId))) {
-          candidateIds.add(String(item.vaultId));
-        }
+    for (const item of Array.isArray(saved) ? saved : []) {
+      const id = String(item?.vaultId ?? "");
+      const savedAddress = item?.vaultAddress ?? BASE.vaultAddress;
+      if (typeof savedAddress === "string" && savedAddress.toLowerCase() === expected && /^\d{1,78}$/.test(id)) {
+        const number = BigInt(id);
+        if (number > 0n && number <= MaxUint256) candidateIds.add(number);
       }
     }
-  } catch {}
+  } catch { /* Storage may be unavailable in a wallet browser. */ }
 
+  let lookupError;
   try {
-    const latestHex = await withRead(BASE, (provider) => provider.send("eth_blockNumber", []));
-    const latest = Number(getUint(latestHex));
-    if (Number.isFinite(latest) && latest > 0) {
-      const totalSpan = 60_000;
-      const chunkSize = 10_000;
-      const startFloor = Math.max(0, latest - totalSpan);
-      for (let to = latest; to >= startFloor; to -= chunkSize) {
-        const from = Math.max(startFloor, to - chunkSize + 1);
-        const logs = await withRead(BASE, (provider) => provider.send("eth_getLogs", [{
-          address: targetAddress,
-          topics: [VAULT_CREATED],
-          fromBlock: "0x" + from.toString(16),
-          toBlock: "0x" + to.toString(16),
-        }]));
-        if (Array.isArray(logs)) {
-          for (const log of logs) {
-            if (log?.address?.toLowerCase() !== expected) continue;
-            try {
-              const parsed = VAULT.parseLog(log);
-              if (parsed?.args?.vaultId != null) {
-                candidateIds.add(String(parsed.args.vaultId));
-              }
-            } catch {}
-          }
-        }
-        if (from === startFloor) break;
+    const latest = await withRead(BASE, async provider => getNumber(await provider.send("eth_blockNumber", [])));
+    const chunkSize = 10_000;
+    const floor = Math.max(0, latest - 59_999);
+    for (let to = latest; to >= floor; to -= chunkSize) {
+      const from = Math.max(floor, to - chunkSize + 1);
+      const logs = await withRead(BASE, async provider => {
+        const rows = await provider.send("eth_getLogs", [{
+          address: targetAddress, topics: [VAULT_CREATED, null, ownerTopic],
+          fromBlock: toQuantity(from), toBlock: toQuantity(to),
+        }]);
+        if (!Array.isArray(rows)) throw new Error("Unexpected vault log response");
+        return rows;
+      });
+      for (const log of logs) {
+        if (log?.address?.toLowerCase() !== expected || log?.removed || log.topics?.length !== 3 ||
+            log.topics[0]?.toLowerCase() !== VAULT_CREATED || log.topics[2]?.toLowerCase() !== ownerTopic) continue;
+        try {
+          const { args } = VAULT.parseLog(log);
+          if (args.owner === owner && args.vaultId > 0n) candidateIds.add(args.vaultId);
+        } catch { /* Ignore malformed or unrelated log rows. */ }
       }
+      if (from === floor) break;
     }
-  } catch {}
+  } catch (error) { lookupError = error; }
 
-  const ids = Array.from(candidateIds).sort((a, b) => Number(BigInt(b) - BigInt(a)));
-  const results = await Promise.all(ids.map(async (vaultId) => {
-    try {
-      const vault = await readVault(BigInt(vaultId), targetAddress);
-      if (vault?.owner?.toLowerCase() === normalizedOwner) return vault;
-      return null;
-    } catch {
-      return null;
-    }
-  }));
-
-  return results.filter(Boolean);
+  const ids = [...candidateIds].sort((a, b) => a === b ? 0 : a > b ? -1 : 1);
+  const results = [];
+  for (let offset = 0; offset < ids.length; offset += PAYLOAD_CONCURRENCY) {
+    const batch = await Promise.all(ids.slice(offset, offset + PAYLOAD_CONCURRENCY).map(async id => {
+      try {
+        const vault = await readVault(id, targetAddress);
+        return vault.owner === owner ? vault : null;
+      } catch (error) {
+        if (error.code !== "VAULT_NOT_FOUND") lookupError ??= error;
+        return null;
+      }
+    }));
+    results.push(...batch.filter(Boolean));
+  }
+  if (!results.length && lookupError) throw lookupError;
+  return results;
 }
 
 export async function resolveCreationFromTxHash(txHash, vaultAddress = BASE.vaultAddress) {
   if (!isHexString(txHash, 32)) throw new ChainError("INVALID_TX_HASH");
+  const address = knownDeployment(vaultAddress).baseSepolia.vaultAddress;
   const raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [txHash]));
-  if (!raw || !Array.isArray(raw.logs)) throw new ChainError("RECEIPT_PENDING");
-  const status = raw.status != null ? getNumber(getUint(raw.status)) : 1;
-  if (status === 0) throw new ChainError("TRANSACTION_REVERTED");
-  const receipt = { ...raw, hash: raw.transactionHash || txHash, status };
+  if (raw == null) throw new ChainError("RECEIPT_PENDING");
+  if (!Array.isArray(raw.logs) || raw.status == null || typeof raw.transactionHash !== "string" || raw.transactionHash.toLowerCase() !== txHash.toLowerCase()) {
+    throw new ChainError("BAD_RECEIPT");
+  }
+  if (getUint(raw.status) !== 1n) throw new ChainError("TRANSACTION_REVERTED");
+  const receipt = { ...raw, status: 1 };
   try {
-    return creationFromReceipt(receipt);
+    return creationFromReceipt(receipt, address);
   } catch {
-    const expected = knownDeployment(vaultAddress).baseSepolia.vaultAddress.toLowerCase();
-    const tickets = [];
-    let vaultId = null;
-    for (const log of receipt.logs) {
-      if (log?.address?.toLowerCase() !== expected) continue;
-      if (log.topics?.[0]?.toLowerCase() === VAULT_CREATED) {
-        try {
-          const parsed = VAULT.parseLog(log);
-          if (parsed?.args?.vaultId != null) vaultId = parsed.args.vaultId;
-        } catch {}
-      } else if (log.topics?.[0]?.toLowerCase() === TICKET_TRANSFER) {
-        try {
-          const parsed = VAULT.parseLog(log);
-          if (parsed?.args?.from === ZeroAddress && parsed?.args?.to && parsed.args.to !== ZeroAddress) {
-            tickets.push({ id: parsed.args.tokenId, account: parsed.args.to });
-          }
-        } catch {}
-      }
-    }
-    if (vaultId == null) throw new ChainError("CREATION_NOT_IDENTIFIED");
-    return { id: vaultId, tickets };
+    const events = receiptEvents(receipt, VAULT_CREATED, 3, address);
+    if (events.length !== 1) throw new ChainError("CREATION_NOT_IDENTIFIED");
+    // The creation event can identify the vault even when the response omits
+    // some mint logs. Do not associate partially decoded tickets with people.
+    return { id: events[0].vaultId, tickets: [] };
   }
 }
 
@@ -667,19 +652,10 @@ async function assertCreationContext(signer, from) {
   }
 }
 
-async function creationRead(signer, method, params, viaProvider) {
-  if (!(signer instanceof BaseWalletSigner)) return deadline(viaProvider);
-  try {
-    return await signer.walletRpc(method, params);
-  } catch (error) {
-    const code = writeErrorCode(error);
-    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") throw error;
-    return withRead(BASE, async (provider) => {
-      if (method === "eth_getCode") return provider.getCode(params[0], params[1] ?? "latest");
-      if (method === "eth_call") return provider.call(params[0]);
-      return provider.send(method, params);
-    });
-  }
+function creationRead(signer, method, params, viaProvider) {
+  // Keep wallet errors intact. Each step decides whether an independent
+  // Base RPC can safely answer its question.
+  return signer instanceof BaseWalletSigner ? signer.walletRpc(method, params) : deadline(viaProvider);
 }
 
 function parseCreationBalance(value) {
@@ -693,23 +669,20 @@ async function readCreationBalance(signer, from) {
   const params = [from.toLowerCase(), "latest"];
   try {
     return parseCreationBalance(await creationRead(signer, "eth_getBalance", params, () => signer.provider.getBalance(from)));
-  } catch (error) {
-    const code = writeErrorCode(error);
-    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") {
-      throw preflightError(error, code);
-    }
+  } catch (walletError) {
+    if (writeErrorCode(walletError)) throw preflightError(walletError, "VAULT_BALANCE_UNAVAILABLE");
 
-    // BrowserProvider wraps the same injected wallet. If it can't return the
-    // balance, read the verified account from independent Base Sepolia RPCs.
-    // Only the public account address is sent; signing stays with the wallet.
+    // BrowserProvider wraps the same wallet. Only the public account address
+    // goes to independent, verified Base Sepolia RPCs; signing stays local.
     await assertCreationContext(signer, from);
+    let balance;
     try {
-      const balance = await withRead(BASE, async (provider) => parseCreationBalance(await provider.send("eth_getBalance", params)));
-      await assertCreationContext(signer, from);
-      return balance;
+      balance = await withRead(BASE, async (provider) => parseCreationBalance(await provider.send("eth_getBalance", params)));
     } catch {
-      return null;
+      throw new ChainError("VAULT_BALANCE_UNAVAILABLE", { cause: walletError });
     }
+    await assertCreationContext(signer, from);
+    return balance;
   }
 }
 
@@ -720,20 +693,12 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
     if (gasLimit === 0n) throw new Error("The wallet returned a zero gas estimate.");
   } catch (error) {
     if (decodeWriteRevert(error)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: error });
-    if (writeErrorCode(error) && writeErrorCode(error) !== "WALLET_ERROR" && writeErrorCode(error) !== "RPC_ERROR") {
-      throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
-    }
-    try {
-      gasLimit = getUint(await withRead(BASE, (provider) => provider.send("eth_estimateGas", [rpcTx])));
-      if (gasLimit === 0n) gasLimit = undefined;
-    } catch (fallbackError) {
-      estimateError = fallbackError ?? error;
-    }
+    if (writeErrorCode(error)) throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
+    estimateError = new ChainError("VAULT_CREATION_ESTIMATE_FAILED", { cause: error });
   }
 
   if (!hasVaultCode || estimateError) {
     await assertCreationContext(signer, tx.from);
-    let callError;
     try {
       const result = await creationRead(signer, "eth_call", [rpcTx, "latest"], () => signer.call(tx));
       if (!hasVaultCode && result === "0x") throw new ChainError("VAULT_NOT_DEPLOYED");
@@ -743,25 +708,24 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
       if (error instanceof ChainError || writeErrorCode(error) || !estimateError) {
         throw preflightError(error, "VAULT_CHECK_FAILED");
       }
-      callError = error;
-    }
-    if (estimateError && callError) {
-      throw preflightError([estimateError, callError], "VAULT_CREATION_ESTIMATE_FAILED");
+      throw new ChainError("VAULT_CREATION_ESTIMATE_FAILED", { cause: [error, estimateError] });
     }
   }
+  // A successful static call proves execution, not the fee. Never ask the
+  // wallet to sign if it couldn't estimate the actual creation transaction.
+  if (estimateError) throw estimateError;
   return gasLimit;
 }
 
 async function creationFeePerGas(signer) {
   try {
     return getUint(await creationRead(signer, "eth_gasPrice", [], () => signer.provider.send("eth_gasPrice", [])));
-  } catch (error) {
-    const code = writeErrorCode(error);
-    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") throw error;
+  } catch (walletError) {
+    if (writeErrorCode(walletError)) throw preflightError(walletError, "VAULT_FEE_UNAVAILABLE");
     try {
-      return getUint(await withRead(BASE, (provider) => provider.send("eth_gasPrice", [])));
+      return await withRead(BASE, async (provider) => getUint(await provider.send("eth_gasPrice", [])));
     } catch {
-      return null;
+      throw new ChainError("VAULT_FEE_UNAVAILABLE", { cause: walletError });
     }
   }
 }
@@ -788,21 +752,12 @@ async function waitForWalletReceipt(signer, hash, rpcTx, confirmations = 1, time
   const id = hash.toLowerCase();
   while (expires > Date.now()) {
     const receipt = await deadline(async () => {
+      let raw, useWallet = false;
       try {
-        const walletChain = getUint(await signer.walletRpc("eth_chainId", []));
-        if (walletChain !== BigInt(BASE.chainId)) {
-          throw new ChainError("WALLET_WRONG_CHAIN");
-        }
-      } catch (error) {
-        if (error instanceof ChainError) throw error;
-      }
-
-      let raw;
-      try {
-        raw = await signer.walletRpc("eth_getTransactionReceipt", [hash]);
-      } catch {
-        raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [hash]));
-      }
+        useWallet = getUint(await signer.walletRpc("eth_chainId", [])) === BigInt(BASE.chainId);
+        if (useWallet) raw = await signer.walletRpc("eth_getTransactionReceipt", [hash]);
+      } catch { useWallet = false; }
+      if (!useWallet) raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [hash]));
       if (raw == null) return null;
 
       const status = getNumber(getUint(raw.status));
@@ -813,6 +768,7 @@ async function waitForWalletReceipt(signer, hash, rpcTx, confirmations = 1, time
       if (confirmations > 1) {
         let latest;
         try {
+          if (!useWallet) throw new ChainError("WALLET_WRONG_CHAIN");
           latest = getNumber(getUint(await signer.walletRpc("eth_blockNumber", [])));
         } catch {
           latest = getNumber(getUint(await withRead(BASE, (provider) => provider.send("eth_blockNumber", []))));
@@ -860,30 +816,39 @@ export async function submitVaultCreation(signer, fields) {
   const [hasVaultCode, balance] = await Promise.all([
     creationRead(signer, "eth_getCode", [rpcTx.to, "latest"], () => signer.provider.getCode(to))
       .then(hasBytecode).catch((error) => {
-        if (writeErrorCode(error) && writeErrorCode(error) !== "WALLET_ERROR" && writeErrorCode(error) !== "RPC_ERROR") throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
+        if (writeErrorCode(error)) throw preflightError(error, "VAULT_CHECK_FAILED");
         return null; // A successful static call may establish contract availability instead.
       }),
     readCreationBalance(signer, from),
   ]);
   if (hasVaultCode === false) throw new ChainError("VAULT_NOT_DEPLOYED");
-  if (balance !== null && balance < value) throw new ChainError("INSUFFICIENT_FUNDS");
+  if (balance < value) throw new ChainError("INSUFFICIENT_FUNDS");
   await Promise.all(tokens.map((address) => requireToken(address, signer)));
   await assertCreationContext(signer, from);
   const gasLimit = await estimateVaultCreation(signer, tx, rpcTx, hasVaultCode);
   const price = await creationFeePerGas(signer);
   // This is the quoted execution fee. The wallet remains authoritative for
   // its final fee settings and Base's separate L1 data fee.
-  if (balance !== null && gasLimit != null && price != null && balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
+  if (balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
   await assertCreationContext(signer, from);
 
-  const request = { ...tx, ...(gasLimit != null ? { gasLimit } : {}), chainId: BASE.chainId };
+  const request = { ...tx, gasLimit, chainId: BASE.chainId };
+  return broadcastVaultWrite(signer, request, rpcTx);
+}
+
+/** Return the wallet's hash without waiting for the wallet RPC to index the transaction. */
+async function broadcastVaultWrite(signer, request, rpcTx) {
   if (!(signer instanceof BaseWalletSigner)) return signer.sendTransaction(request);
-  // JsonRpcSigner.sendTransaction waits for a wallet RPC to index the hash.
-  // Return it immediately and poll receipts separately, even on wallets that
-  // do not return tx-by-hash reliably. Never send a second time for indexing.
   const hash = await signer.sendUncheckedTransaction(request);
   if (!isHexString(hash, 32)) throw new ChainError("TRANSACTION_HASH_UNAVAILABLE");
   return { hash, wait: (confirmations, timeout) => waitForWalletReceipt(signer, hash, rpcTx, confirmations, timeout) };
+}
+
+export async function submitVaultAction(signer, method, ...args) {
+  const tx = await method.populateTransaction(...args);
+  const from = await signer.getAddress();
+  const rpcTx = { from: from.toLowerCase(), to: tx.to.toLowerCase(), data: tx.data, value: toQuantity(tx.value ?? 0n) };
+  return broadcastVaultWrite(signer, { ...tx, from, chainId: BASE.chainId }, rpcTx);
 }
 
 const REVERT_MESSAGES = {

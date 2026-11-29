@@ -14,10 +14,13 @@ export function vaultReleaseState(vault) {
   else if (eligible) kind = 'eligible';
   else kind = blockTime >= times.grace ? 'grace' : 'waiting';
 
+  const warningRecorded = status === 1;
   return {
     kind,
     times,
-    warningRecorded: status === 1,
+    warningRecorded,
+    warningVisible: kind !== 'distributed' && kind !== 'closed' &&
+      (warningRecorded || (blockTime >= times.warning && !eligible)),
     canRequest: kind === 'eligible' || (kind === 'pending' && eligible && retryAt > 0 && blockTime >= retryAt),
   };
 }

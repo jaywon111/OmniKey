@@ -403,6 +403,31 @@ export const VAULT_ABI = [
         "type": "uint256"
       },
       {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "activityAt",
+        "type": "uint64"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint64",
+        "name": "timerVersion",
+        "type": "uint64"
+      }
+    ],
+    "name": "OwnerActivityRecorded",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "vaultId",
+        "type": "uint256"
+      },
+      {
         "indexed": true,
         "internalType": "address",
         "name": "requestedBy",
@@ -1145,6 +1170,34 @@ export const VAULT_ABI = [
       }
     ],
     "name": "onFlagWarning80",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "rnkSender",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "vaultId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint64",
+        "name": "activityAt",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "expectedTimerVersion",
+        "type": "uint64"
+      }
+    ],
+    "name": "onSyncOwnerActivity",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

@@ -61,7 +61,7 @@ export default function PrivateRecovery({ sectionId, editing, hasRecoveryData, c
   const noteTooLarge = new TextEncoder().encode(note).length > noteByteLimit(choice);
 
   return <section className="form-section" id={sectionId}>
-    <SectionHeader title="Leave a Private Note & Beneficiary Keys">Leave a message or instructions. This never changes who receives the funds.</SectionHeader>
+    <SectionHeader title="Private note & beneficiary keys" step="05">Leave a message or instructions, then choose how your beneficiaries can open it.</SectionHeader>
     <fieldset className="recovery-choices">
       <legend className="sr-only">How to open the private note</legend>
       <div className="recovery-options">{options.map(option => <label className="recovery-option" key={option.value}>

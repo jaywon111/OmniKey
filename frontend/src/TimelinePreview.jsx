@@ -1,21 +1,23 @@
 import React, { useId, useState } from 'react';
 import { durationText, ethText, horizon, machineTime, payouts, percent, phaseAt } from './model';
-import { Button, Icon, Time } from './ui';
+import { Button, Disclosure, Icon, Time } from './ui';
+import ClockDial from './ClockDial';
+import { CHAINS } from './config';
 
 function timelineMoments(timingOnly) {
   return [
-    { key: 'active', label: 'Check-in window', description: 'Base saves the clock when the vault is created or edited. Checking in restarts it.' },
-    { key: 'warning', label: '80% point', description: timingOnly
-      ? 'This marker is 80% of the check-in window.'
-      : 'On an automated plan, Lasna’s scheduler can ask Base to record an on-chain warning between this point and release eligibility. It isn’t a personal notification.' },
-    { key: 'grace', label: 'Grace buffer', description: 'The check-in window has ended. This is the extra time built into the plan.' },
-    { key: 'eligible', label: timingOnly ? 'Timing window ends' : 'Release eligible', description: timingOnly
-      ? 'The check-in window and any grace buffer have ended.'
-      : 'Once the check-in window and any grace buffer end, anyone can request release on an automated plan. That queues a payout, but funds move only if Base accepts the callback. A warning isn’t required.' },
+    { key: 'active', label: 'Check-in window', short: 'Check-in', description: 'Check in before the window ends to restart the clock.' },
+    { key: 'warning', label: '80% of the window', short: '80% mark', description: timingOnly
+      ? 'Four fifths of the check-in window have passed. You can still check in.'
+      : 'The watcher can record a warning from this point. It is not a personal reminder.' },
+    { key: 'grace', label: 'Grace buffer', short: 'Grace buffer', description: 'The check-in window has ended. The owner can still check in during this extra time.' },
+    { key: 'eligible', label: timingOnly ? 'Timing window ends' : 'Release can be requested', short: timingOnly ? 'Window ends' : 'Release', description: timingOnly
+      ? 'Both windows have ended. This vault does not support automated release.'
+      : 'Anyone can request release now. Funds only move after the network confirms a payout.' },
   ];
 }
 
-function TimelineScrub({ interval, grace, start, observedAt, timingOnly }) {
+function TimelineScrub({ interval, grace, start, observedAt, timingOnly, featured, absoluteMilestones }) {
   const id = useId();
   const [picked, setPicked] = useState(null);
   const times = horizon(start, interval, grace);
@@ -26,20 +28,27 @@ function TimelineScrub({ interval, grace, start, observedAt, timingOnly }) {
   const moments = timelineMoments(timingOnly);
   const moment = moments.find(stage => stage.key === phase);
   return <>
-    <div className="timeline-stage" data-phase={phase} aria-live="polite">
-      <div><h3>{moment.label}</h3><p>{moment.description}</p></div>
-      {observedAt !== null && picked !== null && <Button className="text-link" variant="quiet" onClick={() => setPicked(null)}>Reset to Base clock</Button>}
+    {featured && <ClockDial elapsed={elapsed} interval={interval} grace={grace} warningAt={times.warning - start} phase={phase}/>}
+    <div className="timeline-scrubber">
+      <div className="scrub-reading">
+        <label htmlFor={id}>Time since check-in</label>
+        <span>+{durationText(elapsed, 4)}</span>
+      </div>
+      <div className="scrub-track" style={{ '--scrub-progress': `${100 * elapsed / span}%` }}>
+        <div className="scrub-ticks" aria-hidden="true">{moments.filter(({ key }) => grace || key !== 'grace').map(({ key }) => <i key={key} style={{ left: `${100 * (times[key] - start) / span}%` }}/>)}</div>
+        <input type="range" id={id} min={0} max={span} step={1} value={elapsed} onChange={event => setPicked(Number(event.target.value))} aria-valuetext={`${moment.label}, ${durationText(elapsed, 4)} after check-in, ${machineTime(timestamp)}`}/>
+      </div>
+      <div className="milestones" role="group" aria-label="Jump to a point on the timeline">
+        {moments.map(({ key, label, short }) => <button key={key} type="button" data-phase={key} aria-pressed={key === phase} disabled={key === 'grace' && grace === 0} onClick={() => setPicked(times[key] - start)}>
+          <strong>{featured ? short : label}</strong>
+          {key === 'grace' && grace === 0 ? <small>No buffer</small> : absoluteMilestones && !featured ? <Time seconds={times[key]}/> : <small>{durationText(times[key] - start, 4)}</small>}
+        </button>)}
+      </div>
     </div>
-    <div className="scrub-track" style={{ '--scrub-progress': `${100 * elapsed / span}%` }}>
-      <div className="scrub-ticks" aria-hidden="true">{moments.filter(({ key }) => grace || key !== 'grace').map(({ key }) => <i key={key} style={{ left: `${100 * (times[key] - start) / span}%` }}/>)}</div>
-      <label className="sr-only" htmlFor={id}>Preview time</label>
-      <input type="range" id={id} min={0} max={span} step={1} value={elapsed} onChange={event => setPicked(Number(event.target.value))} aria-valuetext={`${moment.label}, ${durationText(elapsed, 4)} after check-in, ${machineTime(timestamp)}`}/>
-    </div>
-    <div className="scrub-reading timeline-readout"><Time seconds={timestamp}/><span><strong>+{durationText(elapsed, 4)}</strong> since check-in</span></div>
-    <div className="milestones" role="group" aria-label="Jump to a point on the timeline">
-      {moments.map(({ key, label }, index) => <button key={key} type="button" aria-pressed={key === phase} disabled={key === 'grace' && grace === 0} onClick={() => setPicked(times[key] - start)}>
-        <span className="milestone-num">0{index + 1}</span><strong>{label}</strong>{key === 'grace' && grace === 0 ? <small>No buffer set</small> : <Time seconds={times[key]}/>}
-      </button>)}
+    <div className="timeline-stage" data-phase={phase}>
+      <div aria-live="polite"><h3>{moment.label}</h3><p>{moment.description}</p></div>
+      {observedAt !== null && picked !== null && <Button className="text-link" variant="quiet" onClick={() => setPicked(null)}>Reset preview</Button>}
+      {absoluteMilestones && <div className="timeline-date"><span>Preview time</span><Time seconds={timestamp}/></div>}
     </div>
   </>;
 }
@@ -58,24 +67,28 @@ function PayoutPreview({ deposit, shares, balanced }) {
   </div>;
 }
 
-export default function TimelinePreview({ interval, grace, start, observedAt = null, source = 'draft', deposit, shares, balanced, terminal = false, stale = false, releaseVersion }) {
+export default function TimelinePreview({ interval, grace, start, observedAt = null, source = 'draft', deposit, shares, balanced, terminal = false, stale = false, releaseVersion = CHAINS.releaseVersion, featured = false }) {
   const id = useId();
   const timingOnly = releaseVersion === 0;
   const description = {
-    draft: 'Base starts the real clock when you create the vault. Drag to explore an example using this draft’s timing.',
-    edit: 'See how the new timing would work from the last check-in. Changes aren’t saved yet.',
-    example: 'Try an example with 30 days to check in and a 7-day grace buffer.',
-    vault: terminal ? 'This plan is complete. Explore its saved timing, not past warnings or payouts.'
-      : stale ? 'Uses the last confirmed Base read. Drag to explore the saved timing.'
-        : 'Uses the timing saved on Base. Drag to explore; this does not show live warnings or payouts.',
+    draft: 'Drag to try your timing. The real clock starts when you create the vault.',
+    edit: timingOnly ? 'Try the new timing from your last check-in. Changes aren’t saved yet.'
+      : 'Try the new timing. The real clock restarts when your changes are confirmed.',
+    example: 'Try 30 days to check in, with 7 extra days if you miss it.',
+    vault: terminal ? 'The plan is complete. You can still explore its schedule.'
+      : stale ? 'Uses the last confirmed schedule. Drag to explore it.'
+        : 'Drag to see how this schedule works. Moving the clock changes nothing on the network.',
   }[source];
-  return <section className="timeline-preview" aria-labelledby={id}>
+  return <section className={`timeline-preview${featured ? ' timeline-preview--featured' : ''}`} aria-labelledby={id}>
     <div className="timeline-heading section-heading">
-      <div><h2 id={id}>Timeline Preview</h2><p>{description}</p></div>
-      <span className="timeline-label"><Icon name="timer" size={15}/> Simulation only</span>
+      <div><h2 id={id}>Timeline preview</h2><p>{description}</p></div>
+      <span className="timeline-label"><Icon name="timer" size={16}/> Preview only</span>
     </div>
     {interval === undefined ? <p className="microcopy">Enter a valid check-in interval and grace buffer to see the timeline.</p>
-      : <TimelineScrub key={`${start}/${interval}/${grace}/${timingOnly}`} {...{ interval, grace, start, timingOnly }} observedAt={terminal ? null : observedAt}/>}
-    {!terminal && !timingOnly && <PayoutPreview deposit={deposit} shares={shares} balanced={balanced}/>}
+      : <TimelineScrub key={`${start}/${interval}/${grace}/${timingOnly}`} {...{ interval, grace, start, timingOnly, featured }}
+          observedAt={terminal ? null : observedAt} absoluteMilestones={source !== 'example'}/>}
+    {!terminal && !timingOnly && deposit > 0n && (featured
+      ? <Disclosure title="Estimate ETH shares" className="timeline-estimate"><PayoutPreview deposit={deposit} shares={shares} balanced={balanced}/></Disclosure>
+      : <PayoutPreview deposit={deposit} shares={shares} balanced={balanced}/>)}
   </section>;
 }

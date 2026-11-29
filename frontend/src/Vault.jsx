@@ -1,10 +1,10 @@
 import React, { useEffect, useId, useState } from 'react';
 import { parseUnits } from 'ethers';
 import { deploymentFor } from './config.js';
-import { readWatcher, requireToken, toUserError, listOwnerVaults } from './chain';
+import { listOwnerVaults, readWatcher, requireToken, submitVaultAction, toUserError } from './chain';
 import { STANDARD_TIMING, UserInputError, durationText, ethText, isTerminal, parseEth, percent, validateTiming, VAULT_STATUSES, walletAddress } from './model';
 import { vaultReleaseState } from './release.js';
-import { Button, Disclosure, FactList, Icon, InlineMessage, SectionHeader, SignalPlot, Time, VaultLookup } from './ui';
+import { Button, Disclosure, FactList, Icon, InlineMessage, PageHeader, SectionHeader, Time, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
 import TimelinePreview from './TimelinePreview';
 
@@ -19,7 +19,7 @@ export function VaultReadState({ load, refresh }) {
 
 export function baseClockFacts(vault, release = vaultReleaseState(vault)) {
   return [
-    ['Last check-in', <Time seconds={vault.lastActiveAt}/>],
+    [vault.releaseVersion === 1 ? 'Last owner activity' : 'Last check-in', <Time seconds={vault.lastActiveAt}/>],
     ['Latest Base block', <Time seconds={vault.blockTime}/>],
     ...(!isTerminal(vault) ? [['80% warning', release.warningRecorded ? 'Recorded on Base' : 'Not recorded on Base']] : []),
   ];
@@ -35,7 +35,7 @@ export function ReleaseControl({ vault, release, locked, runTx, refresh, primary
     if (locked || !canRequest) return;
     return runTx({
       action: 'requestSettlement',
-      send: (_signer, contract) => contract.requestSettlement(vault.id),
+      send: (signer, contract) => submitVaultAction(signer, contract.requestSettlement, vault.id),
       success: 'Release request confirmed on Base. This does not confirm a payout.',
       after: refresh,
     });
@@ -47,40 +47,57 @@ export function ReleaseControl({ vault, release, locked, runTx, refresh, primary
   </>;
 }
 
-function VaultHero({ vault, release, account, locked, onSetup, onCheckIn }) {
-  if (!vault) return <section className="vault-hero">
-    <SignalPlot/>
-    <div className="vault-hero-content">
-      <h2>You check in.<br/>Your plan waits.</h2>
-      <p>Set a check-in schedule, choose your beneficiaries, and leave a private note if you want to.</p>
-      <Button variant="primary" trailing="arrow" onClick={onSetup}>Create a vault</Button>
-    </div>
-    <span className="hero-caption" aria-hidden="true"><i/> Check-in signal</span>
-  </section>;
+function VaultIntro({ id, vault, release, account, locked, load, refresh, discovery, onOpen, onSetup, onCheckIn, unsupportedLink }) {
+  if (!vault) {
+    const count = discovery.items.length;
+    return <PageHeader className="desk-intro" title="Your check-in vault" enter
+      description="Set aside test funds for people you choose. Each time you check in, your vault’s clock starts again.">
+      {unsupportedLink && <InlineMessage kind="error">This link points to an unsupported vault contract. You can open a vault by number below.</InlineMessage>}
+      {id && <VaultReadState load={load} refresh={refresh}/>}
+      <div className="desk-actions">
+        {count === 1 ? <Button variant="primary" trailing="arrow" onClick={() => onOpen(String(discovery.items[0].id))}>Open my vault</Button>
+          : count ? <a className="button button--primary" href="#open-a-vault">See my vaults <Icon name="arrow" size={16}/></a>
+            : <Button variant="primary" trailing="arrow" onClick={onSetup}>Create vault</Button>}
+        {count ? <Button variant="quiet" onClick={onSetup}>Create vault</Button>
+          : <a className="text-action" href="#open-a-vault">Find a vault <Icon name="arrow" size={16}/></a>}
+      </div>
+      <p className="desk-helper" role="status">{discovery.pending ? 'Looking for vaults owned by your wallet…'
+        : count > 0 ? `${count} ${count === 1 ? 'vault' : 'vaults'} found in your wallet.`
+          : account ? 'You can also open a vault by number.' : 'Connect your wallet to find vaults you already own.'}</p>
+    </PageHeader>;
+  }
 
   const { kind, times } = release;
   const terminal = isTerminal(vault);
   const owns = !account || account === vault.owner;
-  const status = VAULT_STATUSES[vault.status] || 'Unknown status';
-  const [heading, description] = {
-    distributed: ['Distributed', 'Base Sepolia recorded a completed distribution.'],
-    closed: ['Closed', 'This vault is closed and can’t accept changes.'],
-    unavailable: ['Automated release unavailable', 'The owner can close this vault to withdraw remaining deposits.'],
-    pending: ['Release pending', 'Base Sepolia recorded the request. The owner can still check in before payout.'],
-    eligible: ['Release can be requested', 'Anyone can queue the automated payout. The owner can still check in before it completes.'],
-    grace: ['Grace buffer is open', `About ${durationText(times.eligible - vault.blockTime)} until release can be requested.`],
-    waiting: [durationText(times.grace - vault.blockTime), 'Until your next check-in is due, as of the latest Base block.'],
+  const waiting = vault.blockTime < times.grace;
+  const [state, description] = {
+    distributed: ['Funds released', 'The network confirmed a payout to the listed beneficiaries.'],
+    closed: ['Vault closed', 'The owner closed this vault. It can no longer accept changes.'],
+    unavailable: [waiting ? 'Check-in window open' : 'Check-in overdue', waiting ? 'A check-in restarts your schedule.' : 'You can still check in to restart your schedule.'],
+    pending: ['Release pending', 'The request is recorded. The owner can still check in before funds move.'],
+    eligible: ['Release can be requested', 'Anyone can request release. The owner can still check in before funds move.'],
+    grace: ['Grace buffer open', `${durationText(times.eligible - vault.blockTime)} until release can be requested.`],
+    waiting: ['Check-in window open', 'A check-in restarts your schedule.'],
   }[kind];
-  return <section className="vault-hero vault-hero--live">
-    <SignalPlot/>
-    <div className="vault-hero-content">
-      <div className="hero-label"><span className={`signal-dot ${terminal ? 'signal-dot--muted' : ''}`}/><span className="break-anywhere">Vault #{String(vault.id)}</span>{!terminal && <><span className="hero-label-divide"/><span>On Base: {status}</span></>}</div>
-      <h2>{heading}</h2>
-      <p>{description}</p>
-      {!terminal && <Button variant="primary" icon="wave" disabled={locked || !owns} onClick={onCheckIn}>I’m still here</Button>}
-      {!terminal && !owns && <small className="hero-hint">Only the vault owner can check in.</small>}
+  return <PageHeader className="desk-intro desk-intro--live" title={`Vault #${vault.id}`} enter>
+    <div className="vault-state" data-state={kind}>
+      <span><i aria-hidden="true"/>{state}</span>
+      {waiting && !terminal && <p className="next-checkin">Check in by <Time seconds={times.grace} local/></p>}
+      <p className="page-description">{description}</p>
     </div>
-  </section>;
+    <VaultReadState load={load} refresh={refresh}/>
+    {release.warningVisible && <InlineMessage kind="warning">
+      <strong>80% of the check-in window has passed</strong>
+      <p>{release.warningRecorded ? 'Base recorded this warning. ' : 'The latest vault time crossed this mark; no warning is recorded on Base. '}
+        Anyone who opens the vault can see this alert. No email, text, or wallet notification is sent.</p>
+      <p>{vault.releaseVersion === 1
+        ? 'The owner can restart the clock by checking in, saving plan changes, or adding funds.'
+        : 'The owner can select “I’m still here” to restart the clock.'}</p>
+    </InlineMessage>}
+    {!terminal && <div className="desk-actions"><Button variant="primary" icon="wave" disabled={locked || !owns} onClick={onCheckIn}>I’m still here</Button></div>}
+    {!terminal && <p className="desk-helper">{!owns ? 'Switch to the vault owner’s wallet to check in.' : account ? 'Confirm the check-in in your wallet.' : 'The vault owner’s wallet is needed to check in.'}</p>}
+  </PageHeader>;
 }
 
 function DepositForm({ vault, runTx, locked, account, refresh }) {
@@ -123,7 +140,7 @@ function DepositForm({ vault, runTx, locked, account, refresh }) {
           const allowance = await token.token.allowance(await signer.getAddress(), vault.contractAddress);
           if (allowance < amount) throw new UserInputError('Approve this amount in Token options before you deposit it.');
         }
-        return contract.depositAssets(vault.id, address ? [address] : [], address ? [amount] : [], { value });
+        return submitVaultAction(signer, contract.depositAssets, vault.id, address ? [address] : [], address ? [amount] : [], { value });
       },
       action: 'depositAssets',
       success: address && listOnly ? value ? 'ETH added and token listed.' : 'Token listed. No tokens were moved.' : 'Deposit confirmed.',
@@ -143,7 +160,7 @@ function DepositForm({ vault, runTx, locked, account, refresh }) {
         const { token, amount } = await readAmount(address, signer);
         const accepted = await token.approve.staticCall(vault.contractAddress, amount);
         if (!accepted) throw new Error('This token did not accept the approval.');
-        return token.approve(vault.contractAddress, amount);
+        return submitVaultAction(signer, token.approve, vault.contractAddress, amount);
       },
       success: 'Token approval recorded. No tokens were deposited.',
       fallback: 'Couldn’t approve this token. Check its address and approval rules.',
@@ -177,7 +194,7 @@ function VaultActions({ vault, release, account, locked, runTx, refresh, onEdit 
     action: 'closeVault',
     send: async (signer, contract) => {
       if ((await signer.getAddress()) !== vault.owner) throw new UserInputError('Switch to the vault owner’s wallet to continue.');
-      return contract.closeVault(vault.id);
+      return submitVaultAction(signer, contract.closeVault, vault.id);
     },
     success: 'Vault closed. Remaining deposits were refunded to the owner.',
     after: refresh,
@@ -202,21 +219,42 @@ function VaultActions({ vault, release, account, locked, runTx, refresh, onEdit 
   </section>;
 }
 
-export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, onBeneficiary, account, busy, runTx, onEdit }) {
-  const [ownedVaults, setOwnedVaults] = useState({ kind: 'idle', items: [] });
+function useOwnerDiscovery(account) {
+  const [result, setResult] = useState(null);
+  const [revision, setRevision] = useState(0);
+  const request = `${account}/${revision}`;
   useEffect(() => {
-    let active = true;
-    if (!account || vault) {
-      setOwnedVaults({ kind: 'idle', items: [] });
-      return () => { active = false; };
-    }
-    setOwnedVaults(prev => ({ kind: 'loading', items: prev.items || [] }));
-    listOwnerVaults(account, vault?.contractAddress)
-      .then(items => { if (active) setOwnedVaults({ kind: 'ready', items }); })
-      .catch(() => { if (active) setOwnedVaults({ kind: 'ready', items: [] }); });
-    return () => { active = false; };
-  }, [account, vault]);
+    if (!account) return;
+    let current = true;
+    listOwnerVaults(account).then(items => {
+      if (current) setResult({ request, items });
+    }).catch(() => {
+      if (current) setResult({ request, error: true });
+    });
+    return () => { current = false; };
+  }, [account, request]);
+  const fresh = Boolean(account && result?.request === request);
+  return { pending: Boolean(account && !fresh), items: fresh ? result.items ?? [] : [],
+    error: fresh && result.error, retry: () => setRevision(value => value + 1) };
+}
+
+function OwnerVaults({ account, discovery: { pending, items, error, retry }, onOpen }) {
+  return <section className="owned-section" aria-labelledby="my-wallet-vaults" aria-busy={pending}>
+    <h2 id="my-wallet-vaults">Vaults in your wallet</h2>
+    {!account ? <p>Connect your wallet and we’ll look for vaults you own.</p>
+      : pending ? <><p>Looking for your vaults…</p><div className="skeleton-line" aria-hidden="true"/></>
+        : error ? <><p role="alert">We couldn’t look up your vaults. Try again or open one by number.</p><Button variant="quiet" icon="refresh" onClick={retry}>Search again</Button></>
+          : items.length ? <ul className="owned-vault-list">{items.map(item => <li key={`${item.contractAddress}/${item.id}`}>
+              <button type="button" onClick={() => onOpen(String(item.id))}>
+                <Icon name="vault"/><span><strong>Vault #{String(item.id)}</strong><small>{ethText(item.ethEscrowed)} ETH · {item.beneficiaries.length} {item.beneficiaries.length === 1 ? 'beneficiary' : 'beneficiaries'}</small></span><Icon name="arrow"/>
+              </button>
+            </li>)}</ul> : <p>No recent vaults found for this wallet. Older vaults can be opened by number.</p>}
+  </section>;
+}
+
+export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, onBeneficiary, account, busy, runTx, onEdit, unsupportedLink }) {
   const [exampleStart] = useState(() => Math.floor(Date.now() / 1_000));
+  const discovery = useOwnerDiscovery(account);
   const stale = load.kind === 'error';
   const locked = busy || stale || load.kind === 'refreshing';
   const release = vault ? vaultReleaseState(vault) : null;
@@ -224,7 +262,7 @@ export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, o
   const checkIn = () => runTx({
     send: async (signer, contract) => {
       if ((await signer.getAddress()) !== vault.owner) throw new UserInputError('Switch to the vault owner’s wallet to check in.');
-      return contract.ping(vault.id);
+      return submitVaultAction(signer, contract.ping, vault.id);
     },
     action: 'ping',
     success: 'You’re checked in. The clock has restarted.',
@@ -233,44 +271,44 @@ export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, o
   });
 
   return <>
-    {id && <VaultReadState load={load} refresh={refresh}/>}
-    <div className="overview-grid">
-      <VaultHero vault={vault} release={release} account={account} locked={locked} onCheckIn={checkIn} onSetup={onSetup}/>
-      <div className="vault-utility">
-        {vault ? <section className="vault-funds"><div className="minor-label"><Icon name="wallet" size={17}/> Set aside</div><h2>{ethText(vault.ethEscrowed)} <span>ETH</span></h2><FactList items={[
-          ['Beneficiaries', vault.beneficiaries.length],
+    <div className="desk-stage">
+      <VaultIntro {...{ id, vault, release, account, locked, load, refresh, discovery, onOpen, onSetup, unsupportedLink }} onCheckIn={checkIn}/>
+      {vault ? <TimelinePreview key={vaultKey} source="vault" featured start={vault.lastActiveAt} observedAt={vault.blockTime}
+        interval={vault.intervalSeconds} grace={vault.graceSeconds} releaseVersion={vault.releaseVersion}
+        deposit={vault.ethEscrowed} shares={vault.beneficiaries.map(person => person.shareBps)} balanced
+        terminal={isTerminal(vault)} stale={stale}/>
+        : <TimelinePreview source="example" featured start={exampleStart} {...exampleClock}/>}
+    </div>
+    {!vault ? <div className="vault-entry" id="open-a-vault" tabIndex="-1">
+      <OwnerVaults account={account} discovery={discovery} onOpen={onOpen}/>
+      <VaultLookup key={id} currentId={id} onOpen={onOpen}>
+        <Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Claim a shared vault</Button>
+      </VaultLookup>
+    </div> : <>
+      <section className="vault-record" aria-labelledby="vault-record-title">
+        <h2 id="vault-record-title">Vault details</h2>
+        <FactList items={[
+          ['Funds set aside', `${ethText(vault.ethEscrowed)} ETH`],
           ['Check-in every', durationText(vault.intervalSeconds, 4)],
-          ['Grace buffer', durationText(vault.graceSeconds, 4)],
-          ...baseClockFacts(vault, release),
-        ]}/><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Beneficiary details</Button></section> : <>
-          {account && <section className="vault-funds">
-            <div className="minor-label"><Icon name="wallet" size={17}/> Your vaults</div>
-            {ownedVaults.kind === 'loading' && ownedVaults.items.length === 0 ? <p className="microcopy">Checking Base Sepolia for vaults owned by your wallet…</p>
-              : ownedVaults.items.length > 0 ? <ul className="owned-vault-list">{ownedVaults.items.map(item => <li key={String(item.id)}>
-                <div><strong>Vault #{String(item.id)}</strong> · <span>{ethText(item.ethEscrowed)} ETH</span> · <span>{item.beneficiaries.length} {item.beneficiaries.length === 1 ? 'beneficiary' : 'beneficiaries'}</span></div>
-                <Button variant="quiet" trailing="arrow" onClick={() => onOpen(String(item.id))}>Open</Button>
-              </li>)}</ul>
-              : <p className="microcopy">No vaults found yet for this wallet on Base Sepolia.</p>}
-          </section>}
-          <VaultLookup key={id} currentId={id} onOpen={onOpen}>
-            <span>Was a vault shared with you?</span><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Open Claim</Button>
-          </VaultLookup>
-        </>}
+          ['Grace buffer', vault.graceSeconds ? durationText(vault.graceSeconds, 4) : 'None'],
+          [vault.releaseVersion === 1 ? 'Last owner activity' : 'Last check-in', <Time seconds={vault.lastActiveAt} local/>],
+        ]}/>
+      </section>
+      <div className="live-work-grid">
+        <div>
+          {!isTerminal(vault) ? <VaultActions key={vaultKey} vault={vault} release={release} account={account} locked={locked} runTx={runTx} refresh={refresh} onEdit={onEdit}/> : <section className="vault-actions"><SectionHeader title="Plan complete">{vault.status === 3 ? 'This vault distributed its funds.' : 'This vault was closed. Claim tickets may still be listed.'}</SectionHeader></section>}
+          <Disclosure title="Switch vault" hint="Pick one from your wallet or open it by number" icon="vault" className="live-switch">
+            <OwnerVaults account={account} discovery={discovery} onOpen={onOpen}/>
+            <div className="live-lookup"><VaultLookup key={id} onOpen={onOpen} heading="Open another vault" compact/></div>
+          </Disclosure>
+          <div className="button-row vault-links">
+            <Button variant="quiet" icon="refresh" onClick={refresh} disabled={load.kind === 'refreshing'}>{load.kind === 'refreshing' ? 'Refreshing…' : 'Refresh vault'}</Button>
+            <Button variant="quiet" trailing="arrow" onClick={onBeneficiary}>Open Claim</Button>
+          </div>
+        </div>
+        <BeneficiaryCard key={vaultKey} vault={vault}/>
       </div>
-    </div>
-    <div className="vault-timeline">
-      {vault ? <TimelinePreview key={vaultKey} source="vault" start={vault.lastActiveAt} observedAt={vault.blockTime}
-        interval={vault.intervalSeconds} grace={vault.graceSeconds} deposit={vault.ethEscrowed} releaseVersion={vault.releaseVersion}
-        shares={vault.beneficiaries.map(person => person.shareBps)} balanced terminal={isTerminal(vault)} stale={stale}/>
-        : <TimelinePreview source="example" start={exampleStart} {...exampleClock}/>}
-    </div>
-    {vault && <div className="live-work-grid">
-      <div>
-        {!isTerminal(vault) ? <VaultActions key={vaultKey} vault={vault} release={release} account={account} locked={locked} runTx={runTx} refresh={refresh} onEdit={onEdit}/> : <section className="vault-actions"><SectionHeader title="Plan complete">{vault.status === 3 ? 'This vault distributed its funds.' : 'This vault was closed. Claim tickets may still be listed.'}</SectionHeader></section>}
-        <div className="live-lookup"><VaultLookup key={id} currentId={id} onOpen={onOpen} heading="Open another vault" compact/><Button variant="quiet" icon="refresh" onClick={refresh} disabled={load.kind === 'refreshing'}>{load.kind === 'refreshing' ? 'Refreshing…' : 'Refresh vault'}</Button></div>
-      </div>
-      <BeneficiaryCard key={vaultKey} vault={vault}/>
-    </div>}
+    </>}
   </>;
 }
 

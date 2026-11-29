@@ -1,49 +1,57 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getAddress, ZeroHash } from 'ethers';
 import { CHAINS, LEGACY_DEPLOYMENT, deploymentFor } from './config';
-import { creationFromReceipt, describeTransactionError, resolveCreationFromTxHash, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
+import { creationFromReceipt, describeTransactionError, resolveCreationFromTxHash, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultAction, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
 import { UserInputError, isTerminal, readRoute, routeUrl } from './model';
-import { Button, Icon, InlineMessage, Mark, PageHeader } from './ui';
+import { Button, Disclosure, Icon, InlineMessage, Mark, PageHeader } from './ui';
 import Setup from './Setup';
 import VaultView, { TechnicalDrawer } from './Vault';
 import BeneficiaryView from './Beneficiary';
 import './styles.css';
+import './workspace.css';
 
 const navigation = [['vault', 'My Vault'], ['setup', 'Create Vault'], ['beneficiary', 'Claim']];
-const headings = {
-  vault: { title: 'My Vault', kicker: 'Check-ins & release', description: 'Check in to keep your plan waiting, or open a vault by its number.' },
-  setup: { title: 'Create Vault', kicker: 'Your schedule, your people', description: 'Choose when to check in, who gets your funds, and what to leave them.' },
-  beneficiary: { title: 'Claim', kicker: 'For beneficiaries', description: 'Find your share, check a claim ticket, or open a private note left for you.' },
+const activityLabels = {
+  createVault: 'Vault creation', updateVaultConfig: 'Plan update', ping: 'Check-in',
+  requestSettlement: 'Release request', depositAssets: 'Deposit', closeVault: 'Vault closure',
 };
 
 const RECENT_TX_KEY = "omnikey.recentTxs.v1";
 function loadRecentTxs() {
   try {
     const raw = JSON.parse(globalThis.localStorage?.getItem(RECENT_TX_KEY) || "[]");
-    return Array.isArray(raw) ? raw : [];
+    return Array.isArray(raw) ? raw.filter(item => typeof item?.hash === 'string' && /^0x[\da-f]{64}$/i.test(item.hash)) : [];
   } catch {
     return [];
   }
 }
-function persistRecentTx(entry) {
-  try {
-    const current = loadRecentTxs().filter((item) => item.hash !== entry.hash);
-    const next = [{ ...entry, savedAt: Date.now() }, ...current].slice(0, 8);
-    globalThis.localStorage?.setItem(RECENT_TX_KEY, JSON.stringify(next));
-    return next;
-  } catch {
-    return [];
-  }
+function persistRecentTx(entry, inMemory) {
+  const saved = new Map([...loadRecentTxs(), ...inMemory].map(item => [item.hash, item]));
+  saved.delete(entry.hash);
+  if (entry.replaces) saved.delete(entry.replaces);
+  const next = [{ ...entry, savedAt: Date.now() }, ...[...saved.values()].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0))].slice(0, 8);
+  try { globalThis.localStorage?.setItem(RECENT_TX_KEY, JSON.stringify(next)); }
+  catch { /* Wallet browsers can block storage; keep this session’s activity. */ }
+  return next;
 }
 
-function NetworkNote() {
-  return <div className="network-note">
-    <span className="network-caption"><i aria-hidden="true"/>Testnet deployment</span>
-    <dl>
-      <div><dt>Vault</dt><dd>{CHAINS.baseSepolia.name}</dd></div>
-      <div><dt>Watcher</dt><dd>{CHAINS.reactiveLasna.name}</dd></div>
-    </dl>
-  </div>;
+function ReceiptLink({ hash }) {
+  return <a className="receipt-link" href={`${CHAINS.baseSepolia.explorer}/tx/${hash}`} target="_blank" rel="noreferrer">View receipt <Icon name="upRight" size={15}/></a>;
+}
+
+function WalletActivity({ entries, resolving, onResolve, onOpen }) {
+  if (!entries.length) return null;
+  return <Disclosure className="wallet-activity" icon="receipt" title="Wallet activity" hint="Receipts and vaults created on this device">
+    <ul className="activity-list">{entries.map(entry => <li key={entry.hash}>
+      <div><strong>{Object.hasOwn(activityLabels, entry.action) ? activityLabels[entry.action] : 'Wallet transaction'}</strong>{entry.vaultId && <small>Vault #{entry.vaultId}</small>}</div>
+      <div className="button-row">
+        {entry.action === 'createVault' && (entry.vaultId
+          ? <Button variant="quiet" trailing="arrow" onClick={() => onOpen(entry)}>Open vault</Button>
+          : <Button variant="quiet" trailing="arrow" onClick={() => onResolve(entry)} disabled={Boolean(resolving)}>{resolving === entry.hash ? 'Finding vault…' : 'Find created vault'}</Button>)}
+        <ReceiptLink hash={entry.hash}/>
+      </div>
+    </li>)}</ul>
+  </Disclosure>;
 }
 
 function useVault(id, contractAddress, enabled) {
@@ -107,8 +115,14 @@ function AppLink({ route, onNavigate, children, ...props }) {
 
 export default function App() {
   const [route, setRoute] = useState(() => readRoute(window.location));
-  const [recentTxs, setRecentTxs] = useState(() => loadRecentTxs());
+  const [recentTxs, setRecentTxs] = useState(loadRecentTxs);
+  const recent = useRef(recentTxs);
+  function recordActivity(entry) {
+    recent.current = persistRecentTx(entry, recent.current);
+    setRecentTxs(recent.current);
+  }
   const [account, setAccount] = useState('');
+  const [walletProvider, setWalletProvider] = useState(() => window.ethereum);
   const [walletChain, setWalletChain] = useState(null);
   const [connecting, setConnecting] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -116,10 +130,13 @@ export default function App() {
   const [receiptTickets, setReceiptTickets] = useState({});
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [resolvingTx, setResolvingTx] = useState('');
   const txLock = useRef(false);
   const switchLock = useRef(false);
+  const resolutionLock = useRef(false);
   const walletRequest = useRef(null);
   const walletAccount = useRef('');
+  const accountRevision = useRef(0);
   // Unqualified links shared before the cutover still open the original plan.
   const deployment = deploymentFor(route.contractAddress || (route.id ? LEGACY_DEPLOYMENT?.baseSepolia.vaultAddress : undefined));
   const contractAddress = deployment?.baseSepolia.vaultAddress;
@@ -136,37 +153,55 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const ethereum = window.ethereum;
+    const detectWallet = () => { if (window.ethereum?.request) setWalletProvider(window.ethereum); };
+    window.addEventListener('ethereum#initialized', detectWallet);
+    window.addEventListener('focus', detectWallet);
+    detectWallet();
+    return () => {
+      window.removeEventListener('ethereum#initialized', detectWallet);
+      window.removeEventListener('focus', detectWallet);
+    };
+  }, []);
+
+  useEffect(() => {
+    const ethereum = walletProvider;
     if (!ethereum?.request) return;
     let listening = true;
-    let accountChanged = false;
-    let chainChanged = false;
+    let chainRevision = 0;
     const updateAccount = accounts => {
-      accountChanged = true;
+      accountRevision.current += 1;
       if (!listening) return;
       const next = accountFrom(accounts);
       walletAccount.current = next;
       setAccount(next);
     };
     const updateChain = chain => {
-      chainChanged = true;
+      chainRevision += 1;
       const id = Number(chain);
       if (listening) setWalletChain(Number.isSafeInteger(id) && id > 0 ? id : null);
     };
     const disconnected = () => { updateAccount([]); updateChain(null); };
-    Promise.resolve().then(() => ethereum.request({ method: 'eth_accounts' }))
-      .then(accounts => { if (!accountChanged && !walletRequest.current && !walletAccount.current) updateAccount(accounts); }).catch(() => {});
-    readWalletChainId().then(id => { if (!chainChanged) updateChain(id); }).catch(() => {});
+    const readWallet = () => {
+      if (ethereum !== window.ethereum) return;
+      const accountRead = ++accountRevision.current;
+      const chainRead = ++chainRevision;
+      if (!walletRequest.current) Promise.resolve().then(() => ethereum.request({ method: 'eth_accounts' }))
+        .then(accounts => { if (accountRead === accountRevision.current && !walletRequest.current) updateAccount(accounts); }).catch(() => {});
+      readWalletChainId().then(id => { if (chainRead === chainRevision) updateChain(id); }).catch(() => {});
+    };
     ethereum.on?.('accountsChanged', updateAccount);
     ethereum.on?.('chainChanged', updateChain);
     ethereum.on?.('disconnect', disconnected);
+    window.addEventListener('focus', readWallet);
+    readWallet();
     return () => {
       listening = false;
+      window.removeEventListener('focus', readWallet);
       ethereum.removeListener?.('accountsChanged', updateAccount);
       ethereum.removeListener?.('chainChanged', updateChain);
       ethereum.removeListener?.('disconnect', disconnected);
     };
-  }, []);
+  }, [walletProvider]);
 
   function navigate(view, { id = route.id, person = null, ticket = '', keepNotice = false, scroll = true,
     contractAddress: target = contractAddress ?? route.contractAddress } = {}) {
@@ -183,25 +218,35 @@ export default function App() {
 
   function openVault(id) {
     const activeAddress = CHAINS.baseSepolia.vaultAddress;
-    if (id === route.id && contractAddress === activeAddress && route.person === null && !route.ticket) { void refresh(); return; }
-    navigate(route.view, { id, contractAddress: activeAddress, scroll: false });
+    if (id === route.id && contractAddress === activeAddress && route.person === null && !route.ticket) { void refresh(); focusHeading(); return; }
+    navigate(route.view, { id, contractAddress: activeAddress });
   }
 
   async function connectWallet() {
-    if (walletAccount.current) return walletAccount.current;
-    if (walletRequest.current) return walletRequest.current;
-    if (!window.ethereum?.request) throw new UserInputError('Open this page in a wallet browser or add a browser wallet, then try again.');
+    const ethereum = window.ethereum;
+    if (!ethereum?.request) throw new UserInputError('Open this page in a wallet browser or add a browser wallet, then try again.');
+    setWalletProvider(ethereum);
+    if (walletAccount.current && ethereum === walletProvider) return walletAccount.current;
+    if (walletRequest.current) throw new UserInputError('A connection request is still open. Approve or dismiss it in your wallet.');
     setConnecting(true);
-    walletRequest.current = (async () => {
-      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+    const request = Promise.resolve().then(() => ethereum.request({ method: 'eth_requestAccounts' })).then(accounts => {
+      if (ethereum !== window.ethereum) throw new UserInputError('The wallet changed. Connect the wallet you want to use.');
       const next = accountFrom(accounts);
       if (!next) throw new UserInputError('No wallet was connected. Try connecting again.');
+      accountRevision.current += 1;
       walletAccount.current = next;
       setAccount(next);
       return next;
-    })();
-    try { return await walletRequest.current; }
-    finally { walletRequest.current = null; setConnecting(false); }
+    });
+    walletRequest.current = request;
+    const releasePrompt = () => { if (walletRequest.current === request) walletRequest.current = null; };
+    void request.then(releasePrompt, releasePrompt);
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new UserInputError('The wallet hasn’t answered. Open it to finish or dismiss the connection request.')), 120_000);
+    });
+    try { return await Promise.race([request, timeout]); }
+    finally { clearTimeout(timer); setConnecting(false); }
   }
 
   async function refreshWalletNetwork() {
@@ -219,7 +264,7 @@ export default function App() {
   }
 
   async function handleSwitchNetwork() {
-    if (switchLock.current || txLock.current || walletRequest.current) return;
+    if (switchLock.current || txLock.current || resolutionLock.current || connecting) return;
     switchLock.current = true;
     setSwitching(true);
     const scope = route.view === 'setup' || editing ? 'setup' : undefined;
@@ -235,7 +280,7 @@ export default function App() {
   }
 
   async function runTx({ send, success, after, action, scope, vaultAddress = contractAddress, fallback = 'We couldn’t send that transaction.' }) {
-    if (txLock.current || switchLock.current || connecting) return false;
+    if (txLock.current || switchLock.current || resolutionLock.current || connecting) return false;
     txLock.current = true;
     setBusy(true);
     setNotice({ kind: 'loading', text: 'Checking your wallet and transaction. Keep your wallet open.' });
@@ -245,18 +290,23 @@ export default function App() {
       setWalletChain(CHAINS.baseSepolia.chainId);
       const response = await send(signer, vaultFor(signer, vaultAddress));
       hash = response.hash;
-      setRecentTxs(persistRecentTx({ hash, action: action || 'tx', vaultAddress }));
+      recordActivity({ hash, action: action || 'tx', vaultAddress });
       setNotice({ kind: 'loading', text: 'Transaction sent. Waiting for the network to confirm…', hash });
       try { receipt = await response.wait(1, 120_000); }
       catch (error) {
         if (error?.code !== 'TRANSACTION_REPLACED' || error.cancelled || !error.receipt) throw error;
         receipt = error.receipt;
-        hash = receipt.hash;
+        const originalHash = hash;
+        hash = receipt.hash || error.replacement?.hash || hash;
+        if (hash !== originalHash) {
+          recent.current = recent.current.filter(item => item.hash !== originalHash);
+          recordActivity({ hash, action: action || 'tx', vaultAddress, replaces: originalHash });
+        }
       }
       if (!receipt) throw new UserInputError('No receipt is available yet.');
       if (receipt.status !== 1) throw new UserInputError('Base Sepolia recorded a failed transaction but did not provide a revert reason.');
       let text;
-      try { text = typeof success === 'function' ? await success(receipt) : success; }
+      try { text = typeof success === 'function' ? await success(receipt, hash) : success; }
       catch { text = 'Transaction confirmed. We couldn’t read all the receipt details. Open the receipt before trying again.'; }
       setNotice({ kind: 'success', text: text || 'Transaction confirmed.', hash });
       void after?.();
@@ -282,9 +332,9 @@ export default function App() {
         if (!currentVault) return submitVaultCreation(signer, fields);
         if ((await signer.getAddress()) !== currentVault.owner) throw new UserInputError('Switch to the vault owner’s wallet to save changes.');
         // The contract treats zero as “leave the existing passphrase unchanged”.
-        return contract.updateVaultConfig(currentVault.id, interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards);
+        return submitVaultAction(signer, contract.updateVaultConfig, currentVault.id, interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards);
       },
-      success: async receipt => {
+      success: async (receipt, hash) => {
         if (currentVault) {
           setReceiptTickets(tickets => ({ ...tickets, [`${currentVault.contractAddress}/${currentVault.id}`]: mintedTickets(receipt, currentVault.contractAddress) }));
           setEditId('');
@@ -293,13 +343,14 @@ export default function App() {
         }
         const activeAddress = CHAINS.baseSepolia.vaultAddress;
         let created;
+        const confirmedHash = receipt.hash || hash;
         try {
-          created = creationFromReceipt(receipt);
+          created = creationFromReceipt(receipt, activeAddress);
         } catch {
-          created = await resolveCreationFromTxHash(receipt.hash || hash, activeAddress);
+          created = await resolveCreationFromTxHash(confirmedHash, activeAddress);
         }
         setReceiptTickets(tickets => ({ ...tickets, [`${activeAddress}/${created.id}`]: created.tickets }));
-        setRecentTxs(persistRecentTx({ hash: receipt.hash || hash, action: 'createVault', vaultAddress: activeAddress, vaultId: String(created.id) }));
+        recordActivity({ hash: confirmedHash, action: 'createVault', vaultAddress: activeAddress, vaultId: String(created.id) });
         navigate('vault', { id: String(created.id), contractAddress: activeAddress, keepNotice: true });
         return `Vault #${created.id} created. Your first check-in clock has started.`;
       },
@@ -308,70 +359,76 @@ export default function App() {
     });
   }
 
-  const [resolvingTx, setResolvingTx] = useState(false);
   async function handleResolveRecentTx(entry) {
-    if (!entry?.hash || resolvingTx) return;
-    setResolvingTx(true);
+    if (entry?.action !== 'createVault' || !entry.hash || resolutionLock.current || txLock.current || switchLock.current || walletRequest.current) return;
+    resolutionLock.current = true;
+    setResolvingTx(entry.hash);
+    setNotice({ kind: 'loading', text: 'Looking up the vault in your receipt…', hash: entry.hash });
     try {
-      const activeAddress = entry.vaultAddress || CHAINS.baseSepolia.vaultAddress;
+      const activeAddress = deploymentFor(entry.vaultAddress)?.baseSepolia.vaultAddress;
+      if (!activeAddress) throw new UserInputError('This receipt is for an unsupported vault contract.');
       const created = await resolveCreationFromTxHash(entry.hash, activeAddress);
       setReceiptTickets(tickets => ({ ...tickets, [`${activeAddress}/${created.id}`]: created.tickets }));
-      setRecentTxs(persistRecentTx({ ...entry, vaultAddress: activeAddress, vaultId: String(created.id) }));
+      recordActivity({ ...entry, vaultAddress: activeAddress, vaultId: String(created.id) });
       navigate('vault', { id: String(created.id), contractAddress: activeAddress, keepNotice: true });
-      setNotice({ kind: 'success', text: `Found Vault #${created.id} from your transaction.`, hash: entry.hash });
+      setNotice({ kind: 'success', text: `Vault #${created.id} found.`, hash: entry.hash });
     } catch (err) {
-      setNotice({ kind: 'error', text: toUserError(err, 'Could not read a VaultCreated event from that receipt yet.'), hash: entry.hash });
+      setNotice({ kind: 'error', text: err instanceof UserInputError ? err.message : toUserError(err, 'Couldn’t find a vault in this receipt yet.'), hash: entry.hash });
     } finally {
-      setResolvingTx(false);
+      setResolvingTx('');
+      resolutionLock.current = false;
     }
   }
 
-  const heading = editing ? { title: 'Edit your vault', kicker: 'Plan settings', description: 'Update the timing, beneficiaries, or recovery instructions.' } : headings[route.view];
+  const heading = editing
+    ? { title: 'Edit your vault', description: 'Change when you check in, who receives your funds, or what you leave them.' }
+    : { title: 'Create a vault', description: 'Set a check-in schedule, choose who gets a share, and leave a private note if you’d like.' };
   const cancelEdit = () => { setEditId(''); setNotice(previous => previous?.scope === 'setup' ? null : previous); focusHeading(); };
-  const walletBusy = connecting || switching || busy;
+  const walletBusy = connecting || switching || busy || Boolean(resolvingTx);
   const needsBase = Boolean(account) && walletChain !== null && walletChain !== CHAINS.baseSepolia.chainId;
   const locked = walletBusy || (vault && load.kind !== 'ready');
   const submissionIssue = notice?.scope === 'setup' && notice.kind === 'error' && (route.view === 'setup' || editing) ? notice : null;
+  const unsupportedLink = Boolean(route.id && !deployment);
+  const unresolvedNotice = notice?.hash && recentTxs.find(entry => entry.hash === notice.hash && entry.action === 'createVault' && !entry.vaultId);
 
   return <div className="app-shell">
     <a className="skip-link" href="#main-content">Skip to content</a>
-    <div className="site-header">
+    <header className="site-header">
       <div className="shell header-inner">
-        <AppLink className="wordmark" aria-label="OmniKey home" route={{ view: 'vault', ...vaultRoute }} onNavigate={navigate}><Mark/><span>OmniKey</span></AppLink>
-        <nav className="site-nav" aria-label="Main">{navigation.map(([view, label]) => <AppLink key={view} route={{ view, ...vaultRoute }} onNavigate={navigate} aria-current={route.view === view ? 'page' : undefined}>{label}</AppLink>)}</nav>
+        <AppLink className="wordmark" aria-label="OmniKey home" route={{ view: 'vault', id: '', contractAddress: '' }} onNavigate={navigate}><Mark/><span>OmniKey<small>Test network</small></span></AppLink>
+        <nav className="site-nav" aria-label="Main">{navigation.map(([view, label]) => <AppLink key={view} route={view === 'vault' ? { view, id: '', contractAddress: '' } : { view, ...vaultRoute }} onNavigate={navigate} aria-current={route.view === view ? 'page' : undefined}>{label}</AppLink>)}</nav>
         <div className="wallet-area">
+          <span className="network-context"><i aria-hidden="true"/> Test network</span>
           {needsBase ? <Button icon="wallet" className="connect-button network-switch" onClick={handleSwitchNetwork} disabled={walletBusy} aria-label="Switch to Base Sepolia">{switching ? 'Switching…' : 'Switch network'}</Button>
-            : account ? <span className="wallet-connected"><span/> Wallet connected</span>
+            : account ? <span className="wallet-connected" role="status"><Icon name="check" size={16}/> Wallet connected</span>
               : <Button icon="wallet" className="connect-button" onClick={handleConnect} disabled={walletBusy}>{connecting ? 'Connecting…' : 'Connect wallet'}</Button>}
         </div>
       </div>
-    </div>
+    </header>
 
     <main className="shell main-content" id="main-content" tabIndex="-1">
-      <PageHeader {...heading} action={editing ? <Button icon="left" variant="quiet" onClick={cancelEdit}>Back to vault</Button> : <NetworkNote/>}/>
       {notice && !submissionIssue && <InlineMessage kind={notice.kind} className="tx-message" action={notice.kind !== 'loading' && <button className="icon-button" type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}><Icon name="close" size={16}/></button>}>
-        {notice.text}{notice.hash && <> <a href={`${CHAINS.baseSepolia.explorer}/tx/${notice.hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a></>}
+        {notice.text}
+        {notice.hash && <div className="button-row notice-tools"><ReceiptLink hash={notice.hash}/>
+          {notice.kind !== 'loading' && unresolvedNotice && <Button variant="quiet" onClick={() => void handleResolveRecentTx(unresolvedNotice)} disabled={Boolean(resolvingTx)}>Find created vault</Button>}
+        </div>}
       </InlineMessage>}
-      {recentTxs.length > 0 && !notice?.hash && <InlineMessage kind="info" className="tx-message">
-        Recent sent tx: <code>{recentTxs[0].hash.slice(0, 10)}…{recentTxs[0].hash.slice(-6)}</code>
-        {' '}<a href={`${CHAINS.baseSepolia.explorer}/tx/${recentTxs[0].hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a>
-        {recentTxs[0].vaultId
-          ? <> · <button type="button" className="link-button" onClick={() => navigate('vault', { id: recentTxs[0].vaultId, contractAddress: recentTxs[0].vaultAddress || CHAINS.baseSepolia.vaultAddress })}>Open Vault #{recentTxs[0].vaultId}</button></>
-          : <> · <button type="button" className="link-button" disabled={resolvingTx} onClick={() => void handleResolveRecentTx(recentTxs[0])}>{resolvingTx ? 'Checking…' : 'Find vault'}</button></>}
-      </InlineMessage>}
-      {route.view !== 'setup' && route.id && !deployment && <InlineMessage kind="error">This link does not identify a supported OmniKey vault contract. Open another vault using its number.</InlineMessage>}
-      {route.view === 'vault' && !editing && <VaultView id={route.id} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSetup={() => navigate('setup')} onBeneficiary={() => navigate('beneficiary')} account={account} busy={locked} runTx={runTx} onEdit={() => { setEditId(route.id); focusHeading(); }}/>}
+      {(route.view === 'setup' || editing) && <PageHeader {...heading} enter action={editing && <Button icon="left" variant="quiet" onClick={cancelEdit}>Back to vault</Button>}/>}
+      {route.view === 'vault' && !editing && <VaultView id={route.id} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSetup={() => navigate('setup')} onBeneficiary={() => navigate('beneficiary')} account={account} busy={locked} runTx={runTx} unsupportedLink={unsupportedLink} onEdit={() => { setEditId(route.id); focusHeading(); }}/>}
       {(route.view === 'setup' || editing) && <Setup key={editing ? `edit-${route.id}` : 'new'} vault={editing ? vault : null}
         onSave={fields => save(fields, editing ? vault : null)} onCancel={cancelEdit} busy={editing ? locked : walletBusy} account={account}
         creationAvailable={creationAvailable} needsBase={needsBase} onSwitchNetwork={handleSwitchNetwork} submissionIssue={submissionIssue}
+        onResolveCreation={submissionIssue && unresolvedNotice ? () => handleResolveRecentTx(unresolvedNotice) : undefined}
         onDismissIssue={() => setNotice(previous => previous?.scope === 'setup' ? null : previous)}/>}
-      {route.view === 'beneficiary' && <BeneficiaryView id={route.id} person={route.person} ticket={route.ticket} tickets={receiptTickets[`${contractAddress}/${route.id}`] || []} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSelect={person => navigate('beneficiary', { person, scroll: false })} account={account} runTx={runTx} busy={locked}/>}
+      {route.view === 'beneficiary' && <BeneficiaryView id={route.id} person={route.person} ticket={route.ticket} tickets={receiptTickets[`${contractAddress}/${route.id}`] || []} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSelect={person => navigate('beneficiary', { person, scroll: false })} account={account} runTx={runTx} busy={locked} unsupportedLink={unsupportedLink}/>}
+      <WalletActivity entries={recentTxs} resolving={resolvingTx || (busy ? 'busy' : '')} onResolve={handleResolveRecentTx}
+        onOpen={entry => navigate('vault', { id: entry.vaultId, contractAddress: entry.vaultAddress || CHAINS.baseSepolia.vaultAddress })}/>
     </main>
 
     <footer className="shell footer">
       <TechnicalDrawer id={route.view === 'setup' || !contractAddress ? '' : route.id} vault={vault} account={account}
         contractAddress={route.view === 'setup' ? undefined : contractAddress}/>
-      <div className="footer-line"><span><Mark size={20}/> OmniKey</span><p>Check-ins, release, and recovery on test networks.</p></div>
+      <div className="footer-line"><span><Mark size={20}/> OmniKey</span><p>{CHAINS.baseSepolia.name} vault · {CHAINS.reactiveLasna.name} watcher</p></div>
     </footer>
   </div>;
 }

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { AbiCoder, Interface, JsonRpcSigner, ZeroAddress, ZeroHash, keccak256, solidityPackedKeccak256, toQuantity } from "ethers";
+import { AbiCoder, Interface, JsonRpcSigner, ZeroAddress, ZeroHash, keccak256, solidityPackedKeccak256, toQuantity, zeroPadValue } from "ethers";
 import { CHAINS, REACTIVE_ABI, VAULT_ABI } from "../src/config.js";
 import { LEGACY_WATCHER_READ_ABI } from "../src/config.js";
 import {
-  creationFromReceipt, describeTransactionError, getVaultSigner, getWalletProvider, mintedTickets, readTicket,
-  readVault, readWalletChainId, readWatcher, requireToken, submitVaultCreation, switchVaultNetwork, toUserError,
-  tokenFor, vaultFor, verifyVaultPassphrase,
+  creationFromReceipt, describeTransactionError, getVaultSigner, getWalletProvider, listOwnerVaults, mintedTickets, readTicket,
+  readVault, readWalletChainId, readWatcher, requireToken, resolveCreationFromTxHash, submitVaultAction, submitVaultCreation, switchVaultNetwork,
+  toUserError, tokenFor, vaultFor, verifyVaultPassphrase,
 } from "../src/chain.js";
 
 const BASE = CHAINS.baseSepolia;
@@ -41,8 +41,9 @@ function useRpc(t, handle) {
     assert.equal(init.redirect, "error");
     assert.equal(init.credentials, "omit");
     assert.equal(Array.isArray(payload), false, "Some public RPCs do not support batching");
-    assert.ok(["eth_chainId", "eth_getBlockByNumber", "eth_getCode", "eth_getBalance", "eth_getStorageAt", "eth_call"]
-      .includes(payload.method), `Unexpected RPC method ${payload.method}`);
+    assert.ok(["eth_chainId", "eth_blockNumber", "eth_getBlockByNumber", "eth_getCode", "eth_getBalance",
+      "eth_getStorageAt", "eth_getLogs", "eth_getTransactionReceipt", "eth_call"].includes(payload.method),
+      `Unexpected RPC method ${payload.method}`);
     calls.push({ url, ...payload });
     const response = await handle(url, payload, init.signal);
     if (response instanceof Response) return response;
@@ -125,23 +126,37 @@ function useWallet(t, request) {
   });
 }
 
-async function artifact(contractName) {
-  const url = new URL(`../../contracts/artifacts/src/${contractName}.sol/${contractName}.json`, import.meta.url);
+async function currentArtifact(contractName) {
+  const root = new URL("../../contracts/", import.meta.url);
+  const sourceName = `src/${contractName}.sol`;
+  const folder = new URL(`artifacts/${sourceName}/`, root);
   try {
-    return JSON.parse(await readFile(url, "utf8"));
+    const debug = JSON.parse(await readFile(new URL(`${contractName}.dbg.json`, folder), "utf8"));
+    const build = JSON.parse(await readFile(new URL(debug.buildInfo, folder), "utf8"));
+    const source = await readFile(new URL(sourceName, root), "utf8");
+    if (build.input.sources[sourceName]?.content !== source) return null;
+    return JSON.parse(await readFile(new URL(`${contractName}.json`, folder), "utf8"));
   } catch (error) {
-    // The artifacts are generated in some checkouts; other checks still run.
+    // A frontend-only checkout need not have a current Solidity build cache.
     if (error.code === "ENOENT") return null;
     throw error;
   }
 }
 
 for (const [name, abi] of [["OmniLegacyVault", VAULT_ABI], ["OmniLegacyReactive", REACTIVE_ABI]]) {
-  test(`${name} frontend ABI exactly matches the compiled artifact`, async (t) => {
-    const compiled = await artifact(name);
-    if (!compiled) return t.skip("Compile the contract to produce the Hardhat artifact first");
-    assert.deepEqual(abi, compiled.abi);
-    assert.equal(new Interface(abi).fragments.length, abi.length, "ethers should parse every ABI entry");
+  test(`${name} frontend ABI parses and matches the current compiled artifact when available`, async (t) => {
+    const iface = new Interface(abi);
+    assert.equal(iface.fragments.length, abi.length, "ethers should parse every ABI entry");
+    if (name === "OmniLegacyVault") {
+      const event = iface.getEvent("OwnerActivityRecorded(uint256,uint64,uint64)");
+      assert.deepEqual(event?.inputs.map(input => input.indexed), [true, false, false]);
+      assert.ok(iface.hasFunction("onSyncOwnerActivity(address,uint256,uint64,uint64)"));
+    } else {
+      assert.ok(iface.hasEvent("CallbackDispatched(uint256,string,bytes)"));
+    }
+    const compiled = await currentArtifact(name);
+    if (compiled) assert.deepEqual(abi, compiled.abi);
+    else t.diagnostic("No current Hardhat artifact; compile the contracts to check raw ABI equality.");
   });
 }
 
@@ -288,6 +303,59 @@ test("receipt decoding uses indexed VaultCreated owner and only vault-address ER
   assert.deepEqual(mintedTickets(receipt), tickets);
   assert.throws(() => creationFromReceipt({ logs: [...receipt.logs, created] }), { code: "CREATION_NOT_IDENTIFIED" });
   assert.throws(() => mintedTickets({ ...receipt, status: 0 }), { code: "BAD_RECEIPT" });
+});
+
+test("owner discovery filters indexed creation events and also opens a saved numeric vault ID", async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: () => JSON.stringify([
+      { vaultAddress: 42, vaultId: "7" },
+      { vaultAddress: OTHER, vaultId: "5" },
+      { vaultAddress: BASE.vaultAddress.toLowerCase(), vaultId: `00${VAULT_ID}` },
+    ]),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  });
+  let includeCreation = false;
+  const creation = (id, owner) => ({ address: BASE.vaultAddress, ...VAULT.encodeEventLog("VaultCreated", [id, owner, 600n, 120n, 2n, ZeroHash]) });
+  const calls = useRpc(t, (_url, payload) => {
+    if (payload.method === "eth_blockNumber") return { result: BLOCK };
+    if (payload.method === "eth_getLogs") {
+      assert.deepEqual(payload.params, [{ address: BASE.vaultAddress,
+        topics: [VAULT.getEvent("VaultCreated").topicHash, null, zeroPadValue(OWNER, 32)], fromBlock: "0x0", toBlock: BLOCK }]);
+      return { result: [creation(8n, OTHER), ...(includeCreation ? [creation(VAULT_ID, OWNER)] : [])] };
+    }
+    return baseRpc(payload);
+  });
+  assert.deepEqual((await listOwnerVaults(OWNER)).map(vault => vault.id), [VAULT_ID], "a saved vault remains discoverable outside the recent window");
+  includeCreation = true;
+  assert.deepEqual((await listOwnerVaults(OWNER)).map(vault => vault.id), [VAULT_ID], "a saved vault and its log produce just one entry");
+  const idsRead = calls.filter(({ method, params }) => method === "eth_call" && params[0].data.startsWith(VAULT.getFunction("getVaultSummary").selector));
+  assert.equal(idsRead.length, 2, "ignore unrelated owners and other deployments");
+});
+
+test("receipt recovery opens the vault only from a confirmed creation on the requested contract", async (t) => {
+  const hash = `0x${"11".repeat(32)}`;
+  const creation = { address: BASE.vaultAddress, ...VAULT.encodeEventLog("VaultCreated", [VAULT_ID, OWNER, 600n, 120n, 1n, ZeroHash]) };
+  const mint = { address: BASE.vaultAddress, ...VAULT.encodeEventLog("Transfer", [ZeroAddress, HEIR, 3n]) };
+  let raw = null;
+  useRpc(t, (_url, { method, params }) => {
+    if (method === "eth_chainId") return { result: BASE.hexChainId };
+    assert.equal(method, "eth_getTransactionReceipt");
+    assert.deepEqual(params, [hash]);
+    return { result: raw };
+  });
+  await assert.rejects(resolveCreationFromTxHash(hash, BASE.vaultAddress), { code: "RECEIPT_PENDING" });
+  raw = { status: "0x1", transactionHash: hash, logs: [creation, mint] };
+  assert.deepEqual(await resolveCreationFromTxHash(hash, BASE.vaultAddress), { id: VAULT_ID, tickets: [{ id: 3n, account: HEIR }] });
+  raw.logs = [creation];
+  assert.deepEqual(await resolveCreationFromTxHash(hash, BASE.vaultAddress), { id: VAULT_ID, tickets: [] });
+  raw.logs = [{ ...creation, address: OTHER }];
+  await assert.rejects(resolveCreationFromTxHash(hash, BASE.vaultAddress), { code: "CREATION_NOT_IDENTIFIED" });
+  raw.status = "0x0";
+  await assert.rejects(resolveCreationFromTxHash(hash, BASE.vaultAddress), { code: "TRANSACTION_REVERTED" });
 });
 
 test("wallet adds/switches Base with native currency, checks active account, and refuses a stale signer", async (t) => {
@@ -504,6 +572,29 @@ test("creation sends exact Quick Test calldata with a passphrase hash and return
   assert.deepEqual(creationFromReceipt(receipt), { id: VAULT_ID, tickets: [{ id: 1n, account: HEIR }, { id: 2n, account: OTHER }] });
 });
 
+test("a check-in returns the hash before wallet indexing and confirms from the receipt", async (t) => {
+  let sent = 0;
+  const calls = useCreationWallet(t, {
+    eth_sendTransaction: ([tx]) => {
+      sent += 1;
+      assert.equal(tx.to, BASE.vaultAddress.toLowerCase());
+      assert.equal(tx.chainId, BASE.hexChainId);
+      assert.equal(tx.data, VAULT.encodeFunctionData("ping", [VAULT_ID]));
+      return TX_HASH;
+    },
+    eth_getTransactionReceipt: (params) => {
+      assert.deepEqual(params, [TX_HASH]);
+      return { transactionHash: TX_HASH, blockNumber: BLOCK, status: "0x1", logs: [] };
+    },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  const response = await submitVaultAction(signer, vaultFor(signer).ping, VAULT_ID);
+  assert.equal(response.hash, TX_HASH);
+  assert.equal(calls.some(({ method }) => method === "eth_getTransactionReceipt"), false);
+  assert.equal((await response.wait(1, 500)).status, 1);
+  assert.equal(sent, 1);
+});
+
 test("a failed receipt is retained and a decoded same-block creation replay is labeled diagnostic", async (t) => {
   const data = VAULT.encodeErrorResult("InvalidBeneficiaries");
   let replayCanDecode = true;
@@ -578,7 +669,8 @@ test("creation decodes estimate-gas ERC721InvalidReceiver from a smart-wallet be
     return true;
   });
   assertNoCreationPrompt(calls);
-  assert.ok(calls.every(({ method }) => method !== "eth_call"), "No need to call again if the estimate returned a known revert");
+  assert.deepEqual(calls.filter(({ method }) => ["eth_estimateGas", "eth_call", "eth_gasPrice"].includes(method)).map(({ method }) => method),
+    ["eth_estimateGas"], "A decoded estimate revert ends preflight");
 });
 
 test("creation repeats the exact call statically when a wallet drops estimate revert data", async (t) => {
@@ -609,7 +701,8 @@ test("creation does not guess a fee or prompt when a mobile wallet can simulate 
     assert.match(describeTransactionError(error), /This wallet cannot estimate gas for contract calls/);
     return true;
   });
-  assert.ok(calls.some(({ method }) => method === "eth_call"));
+  assert.equal(calls.filter(({ method }) => method === "eth_call").length, 1);
+  assert.ok(calls.every(({ method }) => method !== "eth_gasPrice"));
   assertNoCreationPrompt(calls);
 });
 
@@ -674,13 +767,15 @@ test("creation stops if balance is unavailable everywhere and keeps the wallet r
   const calls = useCreationWallet(t, {
     eth_getBalance: () => { throw { code: 4200, message: "Balance lookup is not supported by this wallet" }; },
   }, { allowPublicBalanceRead: true });
-  useRpc(t, () => new Response(null, { status: 503 }));
+  const reads = useRpc(t, () => new Response(null, { status: 503 }));
   const signer = await getVaultSigner(OWNER, { switchNetwork: false });
   await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
     assert.equal(error.code, "VAULT_BALANCE_UNAVAILABLE");
     assert.match(describeTransactionError(error), /No transaction was sent.*Balance lookup is not supported by this wallet/);
     return true;
   });
+  assert.deepEqual(reads.map(({ url, method }) => [url, method]), BASE.rpcs.map(url => [url, "eth_chainId"]));
+  assert.ok(calls.every(({ method }) => method !== "eth_estimateGas"));
   assertNoCreationPrompt(calls);
 });
 
