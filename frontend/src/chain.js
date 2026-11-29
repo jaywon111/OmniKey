@@ -6,9 +6,9 @@ import { CHAINS, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor
 import { vaultPassphraseHash } from "./passphrase.js";
 
 const BASE = CHAINS.baseSepolia;
-const RPC_TIMEOUT_MS = 8_000; // Entire read attempt, not per RPC method.
+const RPC_TIMEOUT_MS = 20_000; // Entire read attempt, not per RPC method.
 const WALLET_PROMPT_TIMEOUT_MS = 120_000;
-const RECEIPT_POLL_MS = 1_500;
+const RECEIPT_POLL_MS = 2_500;
 const RECEIPT_REPLAY_TIMEOUT_MS = 2_500;
 const MAX_BENEFICIARIES = 20;
 const PAYLOAD_CONCURRENCY = 4;

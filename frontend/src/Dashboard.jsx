@@ -16,6 +16,26 @@ const headings = {
   beneficiary: { title: 'Claim', kicker: 'For beneficiaries', description: 'Find your share, check a claim ticket, or open a private note left for you.' },
 };
 
+const RECENT_TX_KEY = "omnikey.recentTxs.v1";
+function loadRecentTxs() {
+  try {
+    const raw = JSON.parse(globalThis.localStorage?.getItem(RECENT_TX_KEY) || "[]");
+    return Array.isArray(raw) ? raw : [];
+  } catch {
+    return [];
+  }
+}
+function persistRecentTx(entry) {
+  try {
+    const current = loadRecentTxs().filter((item) => item.hash !== entry.hash);
+    const next = [{ ...entry, savedAt: Date.now() }, ...current].slice(0, 8);
+    globalThis.localStorage?.setItem(RECENT_TX_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return [];
+  }
+}
+
 function NetworkNote() {
   return <div className="network-note">
     <span className="network-caption"><i aria-hidden="true"/>Testnet deployment</span>
@@ -87,6 +107,7 @@ function AppLink({ route, onNavigate, children, ...props }) {
 
 export default function App() {
   const [route, setRoute] = useState(() => readRoute(window.location));
+  const [recentTxs, setRecentTxs] = useState(() => loadRecentTxs());
   const [account, setAccount] = useState('');
   const [walletChain, setWalletChain] = useState(null);
   const [connecting, setConnecting] = useState(false);
@@ -224,6 +245,7 @@ export default function App() {
       setWalletChain(CHAINS.baseSepolia.chainId);
       const response = await send(signer, vaultFor(signer, vaultAddress));
       hash = response.hash;
+      setRecentTxs(persistRecentTx({ hash, action: action || 'tx', vaultAddress }));
       setNotice({ kind: 'loading', text: 'Transaction sent. Waiting for the network to confirm…', hash });
       try { receipt = await response.wait(1, 120_000); }
       catch (error) {
@@ -272,6 +294,7 @@ export default function App() {
         const created = creationFromReceipt(receipt);
         const activeAddress = CHAINS.baseSepolia.vaultAddress;
         setReceiptTickets(tickets => ({ ...tickets, [`${activeAddress}/${created.id}`]: created.tickets }));
+        setRecentTxs(persistRecentTx({ hash, action: 'createVault', vaultAddress: activeAddress, vaultId: String(created.id) }));
         navigate('vault', { id: String(created.id), contractAddress: activeAddress, keepNotice: true });
         return `Vault #${created.id} created. Your first check-in clock has started.`;
       },
@@ -305,6 +328,11 @@ export default function App() {
       <PageHeader {...heading} action={editing ? <Button icon="left" variant="quiet" onClick={cancelEdit}>Back to vault</Button> : <NetworkNote/>}/>
       {notice && !submissionIssue && <InlineMessage kind={notice.kind} className="tx-message" action={notice.kind !== 'loading' && <button className="icon-button" type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}><Icon name="close" size={16}/></button>}>
         {notice.text}{notice.hash && <> <a href={`${CHAINS.baseSepolia.explorer}/tx/${notice.hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a></>}
+      </InlineMessage>}
+      {recentTxs.length > 0 && !notice?.hash && <InlineMessage kind="info" className="tx-message">
+        Recent sent tx: <code>{recentTxs[0].hash.slice(0, 10)}…{recentTxs[0].hash.slice(-6)}</code>
+        {' '}<a href={`${CHAINS.baseSepolia.explorer}/tx/${recentTxs[0].hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a>
+        {recentTxs[0].vaultId && <> · <button type="button" className="link-button" onClick={() => navigate('vault', { id: recentTxs[0].vaultId, contractAddress: recentTxs[0].vaultAddress || CHAINS.baseSepolia.vaultAddress })}>Open Vault #{recentTxs[0].vaultId}</button></>}
       </InlineMessage>}
       {route.view !== 'setup' && route.id && !deployment && <InlineMessage kind="error">This link does not identify a supported OmniKey vault contract. Open another vault using its number.</InlineMessage>}
       {route.view === 'vault' && !editing && <VaultView id={route.id} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSetup={() => navigate('setup')} onBeneficiary={() => navigate('beneficiary')} account={account} busy={locked} runTx={runTx} onEdit={() => { setEditId(route.id); focusHeading(); }}/>}
