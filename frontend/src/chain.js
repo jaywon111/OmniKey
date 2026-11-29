@@ -649,25 +649,16 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
 }
 
 async function creationFeePerGas(signer) {
-  let quoteError;
   try {
-    // Request the wallet's simple native fee quote first. getFeeData also
-    // requests a full block and a separate tip quote, which some wallets lack.
-    if (signer instanceof BaseWalletSigner) {
-      try {
-        const price = getUint(await signer.walletRpc("eth_gasPrice", []));
-        if (price > 0n) return price;
-      } catch (error) {
-        if (writeErrorCode(error)) throw error;
-        quoteError = error;
-      }
-    }
-    const data = await deadline(() => signer.provider.getFeeData());
-    const price = getUint(data.maxFeePerGas ?? data.gasPrice);
-    if (price > 0n) return price;
-    throw new Error("No positive gas price was returned.");
+    return getUint(await creationRead(signer, "eth_gasPrice", [], () => signer.provider.send("eth_gasPrice", [])));
   } catch (error) {
-    throw preflightError(quoteError ? [quoteError, error] : error, "VAULT_FEE_UNAVAILABLE");
+    const code = writeErrorCode(error);
+    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") throw error;
+    try {
+      return getUint(await withRead(BASE, (provider) => provider.send("eth_gasPrice", [])));
+    } catch {
+      return null;
+    }
   }
 }
 
