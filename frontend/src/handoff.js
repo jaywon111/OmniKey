@@ -15,10 +15,10 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
     ['Grace buffer', graceSeconds ? durationText(graceSeconds, 4) : 'None'],
   ];
   const noteStep = {
-    passphrase: 'To open the protected note, enter the passphrase privately and choose Open private note. That opens it on your device.',
+    passphrase: 'In Claim, enter the phrase privately and choose “Confirm vault & open note.” The note opens on your device.',
     shards: 'To open the protected note, gather the required recovery shares from the same set and combine them on your device.',
     unknown: 'This note uses a format OmniKey can’t open. Ask the vault owner how to open it.',
-    none: 'No private note is saved for this vault. If one is added, it opens on your device using its passphrase or matching recovery shares.',
+    none: null,
   }[mode];
   const summary = [
     title,
@@ -29,8 +29,8 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
     '',
     '1. Open the link to see the current plan and release status. Timing and shares may change after this summary is sent.',
     publicTicket ? `2. Check claim ticket #${publicTicket} in OmniKey. It records a listed wallet; it does not withdraw funds.` : '2. If you received a claim ticket number, check it in OmniKey. It records a listed wallet; it does not withdraw funds.',
-    '3. If you received a passphrase, you can check it against the vault. This check shares the phrase with the network provider, so use it only if you intend to verify it.',
-    ...(noteStep ? [`4. ${noteStep}`] : []),
+    ...(mode === 'passphrase' ? [] : ['3. If you received a vault passphrase, use it in Claim to confirm the vault.']),
+    ...(noteStep ? [`${mode === 'passphrase' ? 3 : 4}. ${noteStep}`] : []),
     '',
     releaseVersion === 0 ? 'The owner can close this vault to recover remaining deposits.' : 'Reactive delivers the release to the vault, which pays the listed wallets. There is no separate claim transaction.',
     'Exchange passphrases and recovery shares separately, in private.',

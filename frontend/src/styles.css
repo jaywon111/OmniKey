@@ -144,12 +144,9 @@ input[type='range']:disabled { cursor: not-allowed; }
 :where(.field, .check-field) small, .error-text { display: block; margin-block-start: 6px; color: var(--muted); font-size: .8125rem; line-height: 1.48; }
 .error-text { color: var(--error); }
 .field--short { max-width: 17rem; }
-.input-suffix, .password-wrap { position: relative; min-width: 0; }
+.input-suffix { position: relative; min-width: 0; }
 .input-suffix input:not([type='range']) { padding-inline-end: 3rem; }
 .input-suffix > span { position: absolute; inset-inline-end: 11px; inset-block-start: 50%; transform: translateY(-50%); color: var(--dim); font-size: .82rem; font-weight: 700; pointer-events: none; }
-.password-wrap input:not([type='range']) { padding-inline-end: 3.2rem; }
-.password-toggle { position: absolute; inset-inline-end: 1px; inset-block-start: 50%; transform: translateY(-50%); }
-.password-toggle:focus-visible { outline-offset: -3px; }
 .check-field { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; font-size: .9rem; }
 .check-field > span { min-width: 0; }
 .two-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(10px, 2vw, 18px); }

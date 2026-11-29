@@ -1,17 +1,9 @@
-import { keccak256, toUtf8Bytes, ZeroHash } from 'ethers';
 import { BPS, QUICK_TIMING, parseEth, parsePercent, validateBeneficiaries, validateTiming, walletAddress } from './model.js';
 import { MAX_PASSPHRASE_NOTE_BYTES, MAX_SHARD_NOTE_BYTES } from './recovery.js';
 
 export function passphraseWords(value) {
   const trimmed = value.trim();
   return trimmed ? trimmed.split(/\s+/).length : 0;
-}
-
-// Hash precisely the trimmed text, preserving spelling, case and spaces inside it.
-// On update, the contract treats a zero hash as “keep the current passphrase”.
-export function passphraseHash(value) {
-  const trimmed = value.trim();
-  return trimmed ? keccak256(toUtf8Bytes(trimmed)) : ZeroHash;
 }
 
 export function toggleQuickTiming({ timing, beforeQuick }) {
@@ -59,16 +51,13 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
       .map(entry => walletAddress(entry, `token address on line ${i + 1}`)));
     return [...new Set(addresses)];
   });
+  const phraseRequired = !vault || noteChoice === 'passphrase';
   const wordCount = passphraseWords(phrase);
-  const phraseRequired = !vault || wordCount > 0 || noteChoice === 'passphrase';
-  const phraseReady = !phraseRequired || wordCount >= 3;
+  const phraseReady = wordCount >= 3 || (!phraseRequired && wordCount === 0);
   const recovery = check('recovery', () => {
-    if (!phraseReady) throw new Error('Enter a passphrase with at least 3 words.');
+    if (!phraseReady) throw new Error('Enter a vault passphrase with at least 3 words.');
   });
   const privateNote = check('note', () => {
-    if (wordCount && noteChoice === 'keep' && previousMode !== 'shards') {
-      throw new Error('Replace or remove the existing note before changing its passphrase.');
-    }
     if (vault && noteChoice === 'keep' && previousMode === 'shards' && people.value) {
       const { accounts } = people.value;
       if (accounts.length !== vault.beneficiaries.length || accounts.some((account, i) => account !== vault.beneficiaries[i].account)) {

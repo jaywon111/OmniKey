@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Interface, keccak256, toUtf8Bytes, ZeroHash } from 'ethers';
-import { VAULT_ABI } from '../src/config.js';
-import { passphraseHash, passphraseWords, reviewDraft, suggestedThreshold, toggleQuickTiming } from '../src/draft.js';
+import { passphraseWords, reviewDraft, suggestedThreshold, toggleQuickTiming } from '../src/draft.js';
 import { beneficiaryHandoff } from '../src/handoff.js';
 import { QUICK_TIMING, STANDARD_TIMING, parseEth } from '../src/model.js';
 
 const beneficiary = '0x0000000000000000000000000000000000000001';
 const draft = {
   timing: STANDARD_TIMING, beneficiaries: [{ account: beneficiary, share: '100' }],
-  deposit: '0.02', tokens: '', phrase: 'forest cedar iris plank', noteChoice: 'skip',
+  deposit: '0.02', tokens: '', phrase: 'orbit cedar cobalt', noteChoice: 'skip',
   previousMode: 'none', note: '', prepared: null, sharesSaved: false,
 };
 
@@ -31,19 +29,17 @@ test('the Quick Test toggle restores the exact timing it replaced', () => {
   assert.deepEqual(toggleQuickTiming(quick), original);
 });
 
-test('three short words are enough, and create hashes precisely the trimmed UTF-8 phrase', () => {
+test('a new vault needs three words whether or not it has a note', () => {
   const input = '  a  b ç  ';
+  const protectedNote = { ...draft, noteChoice: 'passphrase', note: 'Private note' };
   assert.equal(passphraseWords(input), 3);
-  const accepted = reviewDraft({ ...draft, phrase: input });
+  const accepted = reviewDraft({ ...protectedNote, phrase: input });
   assert.equal(accepted.phraseReady, true);
-  assert.ok(accepted.fields);
-  assert.equal(Object.hasOwn(accepted.fields, 'phrase'), false);
+  assert.deepEqual(accepted.fields, reviewDraft(draft).fields, 'Raw words stay out of the submission fields');
+  assert.equal(reviewDraft({ ...protectedNote, phrase: '' }).issue.section, 'recovery');
+  assert.equal(reviewDraft({ ...draft, phrase: '' }).issue.section, 'recovery');
   assert.equal(reviewDraft({ ...draft, phrase: 'longer words' }).phraseReady, false);
   assert.equal(reviewDraft({ ...draft, phrase: `${'a'.repeat(300)} b c` }).phraseReady, true);
-  assert.equal(passphraseHash('   '), ZeroHash);
-  const abi = new Interface(VAULT_ABI);
-  const data = abi.encodeFunctionData('createVault', [60, 30, passphraseHash(input), '0x', false, [beneficiary], [10_000], ['0x'], []]);
-  assert.equal(abi.decodeFunctionData('createVault', data).passphraseHash_, keccak256(toUtf8Bytes('a  b ç')));
 });
 
 test('private cards suggest a threshold from the recipients and need one saved key per distinct wallet', () => {
@@ -58,14 +54,14 @@ test('private cards suggest a threshold from the recipients and need one saved k
   assert.equal(reviewDraft({ ...split, prepared }).issue, undefined);
 });
 
-test('a total of 100% does not hide invalid individual shares or missing recovery settings', () => {
+test('a total of 100% does not hide invalid individual shares or missing note settings', () => {
   const badShares = reviewDraft({ ...draft, beneficiaries: [...draft.beneficiaries, { account: beneficiary, share: '0' }] });
   assert.equal(badShares.shareTotal, 10_000);
   assert.equal(badShares.sharesBalanced, false);
   assert.equal(badShares.issue.section, 'beneficiaries');
   assert.equal(badShares.fields, null);
   assert.equal(reviewDraft({ ...draft, deposit: '-1' }).issue.section, 'deposit');
-  assert.equal(reviewDraft({ ...draft, phrase: '' }).issue.section, 'recovery');
+  assert.equal(reviewDraft({ ...draft, noteChoice: 'passphrase', note: 'Private note', phrase: '' }).issue.section, 'recovery');
   assert.equal(reviewDraft({ ...draft, noteChoice: 'shards', note: 'Private note' }).issue.section, 'note');
 });
 
@@ -111,6 +107,6 @@ test('a vault-wide share has no individual ticket and explains no grace', () => 
   const card = beneficiaryHandoff(new URL('https://example.test/'), { id: 3, intervalSeconds: 60, graceSeconds: 0, ticket: '201', mode: 'passphrase' });
   assert.equal(card.url, 'https://example.test/?view=beneficiary&vault=3');
   assert.match(card.text, /With no grace buffer/);
-  assert.match(card.text, /Open private note/);
+  assert.match(card.text, /Confirm vault & open note/);
   assert.doesNotMatch(card.text, /#201/);
 });

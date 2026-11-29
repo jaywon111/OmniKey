@@ -13,6 +13,7 @@ import {
   noteMode,
   prepareShardNote,
 } from '../src/recovery.js';
+import { normalizePassphrase, vaultPassphraseHash } from '../src/passphrase.js';
 
 function replaceGlobal(name, value) {
   const original = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -81,6 +82,15 @@ test('passphrase notes use AES-256-GCM and PBKDF2-SHA256 with fresh salts and IV
   await assert.rejects(decryptPassphraseNote(hex, passphrase.trim()), /Could not decrypt/);
   await assert.rejects(decryptPassphraseNote(editByte(hex, bytes(hex).length - 1), passphrase), /Could not decrypt/);
   await assert.rejects(decryptShardNote(hex, []), /not a valid shard note/);
+});
+
+test('the same typed words confirm the vault and open its passphrase note', async () => {
+  const fromOwner = '  cedar  órbit cobalt  ';
+  const fromBeneficiary = 'cedar  órbit cobalt';
+  const note = 'A note for the people I chose.';
+  const encrypted = await encryptPassphraseNote(note, normalizePassphrase(fromOwner));
+  assert.equal(vaultPassphraseHash(fromOwner), vaultPassphraseHash(fromBeneficiary));
+  assert.equal(await decryptPassphraseNote(encrypted, normalizePassphrase(fromBeneficiary)), note);
 });
 
 test('any three of five distinct shares recover independently of order', async () => {

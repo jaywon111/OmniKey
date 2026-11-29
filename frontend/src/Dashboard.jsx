@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { getAddress } from 'ethers';
+import { getAddress, ZeroHash } from 'ethers';
 import { CHAINS, LEGACY_DEPLOYMENT, deploymentFor } from './config';
 import { creationFromReceipt, describeTransactionError, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
 import { UserInputError, isTerminal, readRoute, routeUrl } from './model';
@@ -251,7 +251,7 @@ export default function App() {
 
   function save(fields, currentVault) {
     if (!currentVault && !creationAvailable) return false;
-    const { interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards } = fields;
+    const { interval, grace, passphraseHash = ZeroHash, encryptedNote, sweep, accounts, shares, shards } = fields;
     return runTx({
       vaultAddress: currentVault?.contractAddress ?? CHAINS.baseSepolia.vaultAddress,
       action: currentVault ? 'updateVaultConfig' : 'createVault',
@@ -259,6 +259,7 @@ export default function App() {
       send: async (signer, contract) => {
         if (!currentVault) return submitVaultCreation(signer, fields);
         if ((await signer.getAddress()) !== currentVault.owner) throw new UserInputError('Switch to the vault owner’s wallet to save changes.');
+        // The contract treats zero as “leave the existing passphrase unchanged”.
         return contract.updateVaultConfig(currentVault.id, interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards);
       },
       success: receipt => {

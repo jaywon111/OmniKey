@@ -1,9 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { readTicket, toUserError, verifyVaultPassphrase } from './chain';
 import { parseId, percent } from './model';
+import { normalizePassphrase } from './passphrase';
 import { decryptPassphraseNote, decryptShardNote, noteMode } from './recovery';
 import { vaultReleaseState } from './release.js';
-import { Button, Disclosure, FactList, Icon, InlineMessage, PasswordField, SectionHeader, SignalPlot, VaultLookup } from './ui';
+import { Button, FactList, Icon, InlineMessage, PassphraseField, SectionHeader, SignalPlot, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
 import { baseClockFacts, ReleaseControl, VaultReadState } from './Vault';
 
@@ -65,32 +66,42 @@ function Recovery({ vault }) {
   const mode = noteMode(vault.encryptedNote);
   const [phrase, setPhrase] = useState('');
   const [shares, setShares] = useState('');
-  const [verify, setVerify] = useState({ kind: 'idle' });
+  const [verification, setVerification] = useState({ kind: 'idle' });
   const [local, setLocal] = useState({ kind: 'idle' });
   const [privateNote, setPrivateNote] = useState(null);
-  const working = verify.kind === 'loading' || local.kind === 'loading';
+  const opening = local.kind === 'loading';
+  const phraseBusy = verification.kind === 'loading' || (mode === 'passphrase' && opening);
 
-  async function verifyPhrase() {
-    if (!phrase.trim()) { setVerify({ kind: 'error', text: 'Enter the passphrase you received.' }); return; }
-    setVerify({ kind: 'loading', text: 'Checking the passphrase…' });
-    try {
-      const match = await verifyVaultPassphrase(vault.id, phrase.trim(), vault.contractAddress);
-      setVerify(match ? { kind: 'success', text: 'The passphrase matches this vault.' } : { kind: 'error', text: 'That passphrase doesn’t match. Check the spelling, spaces, and capitals.' });
-    } catch (err) {
-      setVerify({ kind: 'error', text: toUserError(err, 'Couldn’t check the passphrase right now. Try again.') });
-    }
-  }
-
-  async function openNote() {
-    if (working) return;
+  async function openNote(decrypt) {
+    if (opening) return;
     setPrivateNote(null);
     setLocal({ kind: 'loading', text: 'Opening the note on this device…' });
     try {
-      if (mode === 'passphrase' && !phrase.trim()) throw new Error('Enter the note’s passphrase above.');
-      const plain = mode === 'passphrase' ? await decryptPassphraseNote(vault.encryptedNote, phrase.trim()) : await decryptShardNote(vault.encryptedNote, shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean));
-      setPrivateNote(plain);
+      setPrivateNote(await decrypt());
+      if (mode === 'passphrase') setPhrase('');
       setLocal({ kind: 'success', text: 'Note opened on this device.' });
     } catch (err) { setLocal({ kind: 'error', text: err.message || 'The note could not be opened.' }); }
+  }
+
+  async function confirmPhrase(event) {
+    event.preventDefault();
+    if (phraseBusy) return;
+    const words = normalizePassphrase(phrase);
+    if (!words) { setVerification({ kind: 'error', text: 'Enter the passphrase you received.' }); return; }
+    // Open the note independently: some existing vaults have a note but no saved vault passphrase.
+    if (mode === 'passphrase') void openNote(() => decryptPassphraseNote(vault.encryptedNote, words));
+    setVerification({ kind: 'loading', text: 'Checking this vault on Base Sepolia…' });
+    try {
+      const result = await verifyVaultPassphrase(vault.id, words, vault.contractAddress);
+      if (result === 'match' && mode !== 'passphrase') setPhrase('');
+      setVerification({
+        match: { kind: 'success', text: `This phrase matches Vault #${vault.id}.` },
+        mismatch: { kind: 'error', text: 'This phrase doesn’t match the vault passphrase. Check the words and vault number.' },
+        'not-set': { kind: 'info', text: 'This vault doesn’t have a passphrase saved for verification.' },
+      }[result]);
+    } catch {
+      setVerification({ kind: 'error', text: 'Couldn’t verify the vault passphrase on Base Sepolia. Try again shortly.' });
+    }
   }
 
   async function importFiles(event) {
@@ -106,25 +117,35 @@ function Recovery({ vault }) {
     } catch (err) { setLocal({ kind: 'error', text: err.message || 'Couldn’t open those files.' }); }
   }
 
-  return <section className="claim-section">
-    <SectionHeader title="Passphrase & private note">These details are separate from any funds the vault sends.</SectionHeader>
-    <PasswordField label="Passphrase" value={phrase} onChange={e => { setPhrase(e.target.value); setVerify({ kind: 'idle' }); setPrivateNote(null); setLocal({ kind: 'idle' }); }} placeholder="Enter the phrase you received" disabled={working}/>
-    <Disclosure title="Verify against the vault" icon="check" className="disclosure--compact">
-      <p>This checks the exact phrase with the network provider. It doesn’t send a transaction or release funds.{mode === 'passphrase' && ' To open the note without sharing the phrase, use Open private note instead.'}</p>
-      <Button disabled={working} onClick={verifyPhrase}>Verify passphrase</Button>
-      {verify.kind !== 'idle' && <InlineMessage kind={verify.kind}>{verify.text}</InlineMessage>}
-    </Disclosure>
+  return <>
+    <section className="claim-section">
+      <SectionHeader title="Vault passphrase">Use the phrase the owner shared to confirm this vault. It doesn’t release funds.</SectionHeader>
+      <form onSubmit={confirmPhrase}>
+        <PassphraseField label="Passphrase" value={phrase} onChange={e => {
+          setPhrase(e.target.value);
+          setVerification({ kind: 'idle' });
+          if (mode === 'passphrase') { setPrivateNote(null); setLocal({ kind: 'idle' }); }
+        }} placeholder="Enter the phrase you received" disabled={phraseBusy}
+          note="The words stay on this device."/>
+        <div className="note-open"><Button type="submit" icon="lock" disabled={phraseBusy}>
+          {mode === 'passphrase' ? 'Confirm vault & open note' : 'Confirm vault'}
+        </Button></div>
+      </form>
+      {verification.kind !== 'idle' && <InlineMessage kind={verification.kind}>{verification.text}</InlineMessage>}
+    </section>
+    <section className="claim-section">
+      <SectionHeader title="Private note">{mode === 'passphrase' ? 'Use the phrase above to open the note on this device.' : 'Opening a note does not affect who receives the funds.'}</SectionHeader>
     {mode === 'none' && <p className="microcopy">There’s no private note saved for this vault.</p>}
     {mode === 'unknown' && <InlineMessage>A note is present, but its format isn’t supported by this app.</InlineMessage>}
-    {mode === 'passphrase' && <div className="note-open"><p>Use the phrase above to open this note on this device without sending the phrase to the network.</p><Button icon="lock" disabled={working} onClick={openNote}>Open private note</Button></div>}
     {mode === 'shards' && <div className="note-open">
-      <div className="field"><label htmlFor={`${id}-shares`}>Recovery shares</label><textarea id={`${id}-shares`} rows={4} placeholder="One share per line" value={shares} onChange={e => { setShares(e.target.value); setLocal({ kind: 'idle' }); setPrivateNote(null); }} disabled={working} maxLength={8_000} spellCheck="false" autoCapitalize="none"/><small>Find the required number of distinct shares from the same set. They stay on this device.</small></div>
-      <label className="file-label">Add saved share files<input type="file" accept=".txt,text/plain" multiple disabled={working} onChange={importFiles}/></label>
-      <Button icon="lock" disabled={working} onClick={openNote}>Combine shares & open note</Button>
+      <div className="field"><label htmlFor={`${id}-shares`}>Recovery shares</label><textarea id={`${id}-shares`} rows={4} placeholder="One share per line" value={shares} onChange={e => { setShares(e.target.value); setLocal({ kind: 'idle' }); setPrivateNote(null); }} disabled={opening} maxLength={8_000} spellCheck="false" autoCapitalize="none"/><small>Find the required number of distinct shares from the same set. They stay on this device.</small></div>
+      <label className="file-label">Add saved share files<input type="file" accept=".txt,text/plain" multiple disabled={opening} onChange={importFiles}/></label>
+      <Button icon="lock" disabled={opening} onClick={() => openNote(() => decryptShardNote(vault.encryptedNote, shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean)))}>Combine shares & open note</Button>
     </div>}
     {local.kind !== 'idle' && <InlineMessage kind={local.kind}>{local.text}</InlineMessage>}
-    {privateNote !== null && <div className="opened-note"><div className="minor-label"><Icon name="lock" size={16}/> OPEN ON THIS DEVICE</div><pre>{privateNote}</pre><Button variant="quiet" onClick={() => { setPrivateNote(null); setPhrase(''); setShares(''); setLocal({ kind: 'idle' }); setVerify({ kind: 'idle' }); }}>Hide & clear</Button></div>}
-  </section>;
+    {privateNote !== null && <div className="opened-note"><div className="minor-label"><Icon name="lock" size={16}/> OPEN ON THIS DEVICE</div><pre>{privateNote}</pre><Button variant="quiet" onClick={() => { setPrivateNote(null); setPhrase(''); setShares(''); setLocal({ kind: 'idle' }); }}>Hide & clear</Button></div>}
+    </section>
+  </>;
 }
 
 function ClaimProgress({ vault, release, runTx, locked, refresh, refreshing }) {

@@ -55,7 +55,7 @@ export default function PrivateRecovery({ sectionId, editing, hasRecoveryData, c
   const options = [
     ...(hasRecoveryData ? [{ value: 'keep', icon: 'check', label: 'Keep current note', hint: 'Leave the existing recovery details in place.' }] : []),
     { value: 'skip', icon: 'close', label: 'None', hint: hasRecoveryData ? 'Don’t attach a note to the updated plan.' : 'Create the vault without a note.' },
-    { value: 'passphrase', icon: 'lock', label: 'Unlock with Passphrase', hint: 'Anyone you give the phrase to can open the note.' },
+    { value: 'passphrase', icon: 'lock', label: 'Unlock with Passphrase', hint: 'The vault passphrase also opens this note.' },
     { value: 'shards', icon: 'layers', label: 'Split Key Across Beneficiaries', hint: canSplit ? `${needed} of ${people} people needed to open the note.` : 'Add at least two people to split the key.' },
   ];
   const noteTooLarge = new TextEncoder().encode(note).length > noteByteLimit(choice);

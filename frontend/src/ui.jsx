@@ -22,8 +22,6 @@ const icons = {
   info: <><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></>,
   terminal: <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3m6 0h4"/></>,
   ticket: <path d="M3 7h18v3a2 2 0 0 0 0 4v3H3v-3a2 2 0 1 0 0-4zm11 0v2m0 2v2m0 2v2"/>,
-  eye: <><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2"/></>,
-  eyeOff: <><path d="M3 3l18 18M10 6c.7-.1 1.3-.2 2-.2 6 0 10 6.2 10 6.2s-1 1.5-2.7 3M6.3 7.3C3.6 9.1 2 12 2 12s4 6 10 6c1.1 0 2.2-.2 3.2-.5"/></>,
 };
 
 export function Icon({ name, size = 18, className = '' }) {
@@ -106,16 +104,13 @@ export function InlineMessage({ kind = 'info', children, action, className = '' 
   </div>;
 }
 
-export function PasswordField({ label, value, onChange, note, autoComplete = 'off', ...props }) {
-  const [visible, setVisible] = useState(false);
+export function PassphraseField({ label, value, onChange, note, ...props }) {
   const id = useId();
   const noteId = `${id}-note`;
   return <div className="field">
     <label htmlFor={id}>{label}</label>
-    <div className="password-wrap">
-      <input {...props} id={id} type={visible ? 'text' : 'password'} value={value} onChange={onChange} aria-describedby={note ? noteId : undefined} autoComplete={autoComplete} autoCapitalize="none" spellCheck="false"/>
-      <button className="icon-button password-toggle" type="button" onClick={() => setVisible(!visible)} aria-label={visible ? 'Hide passphrase' : 'Show passphrase'}><Icon name={visible ? 'eyeOff' : 'eye'} size={19}/></button>
-    </div>
+    <input {...props} id={id} type="text" value={value} onChange={onChange} aria-describedby={note ? noteId : undefined}
+      autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}/>
     {note && <small id={noteId}>{note}</small>}
   </div>;
 }

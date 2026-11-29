@@ -1,8 +1,9 @@
 import {
   BrowserProvider, Contract, FetchRequest, Interface, JsonRpcProvider, JsonRpcSigner,
-  MaxUint256, Network, ZeroAddress, getAddress, getNumber, getUint, isHexString, toQuantity,
+  MaxUint256, Network, ZeroAddress, ZeroHash, getAddress, getNumber, getUint, isHexString, solidityPackedKeccak256, toQuantity,
 } from "ethers";
 import { CHAINS, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor } from "./config.js";
+import { vaultPassphraseHash } from "./passphrase.js";
 
 const BASE = CHAINS.baseSepolia;
 const RPC_TIMEOUT_MS = 8_000; // Entire read attempt, not per RPC method.
@@ -32,8 +33,7 @@ const MESSAGES = {
   INVALID_TICKET_ID: "Enter a valid ticket ID.",
   BASE_RPC_UNAVAILABLE: "Could not read Base Sepolia. Try again shortly.",
   LASNA_RPC_UNAVAILABLE: "Could not read Reactive Lasna diagnostics. Base Sepolia is independent.",
-  VERIFY_UNAVAILABLE: "The selected Base Sepolia RPC could not verify the passphrase. The result is unknown.",
-  INVALID_PASSPHRASE: "Enter a passphrase to verify.",
+
   WALLET_MISSING: "Open or install an Ethereum wallet to continue.",
   WALLET_DISCONNECTED: "Connect your wallet and try again.",
   WALLET_ACCOUNT_CHANGED: "The wallet’s active account changed. Reconnect or select the expected account.",
@@ -47,7 +47,7 @@ const MESSAGES = {
   VAULT_CREATION_REVERTED: "The vault rejected this transaction during preflight. No transaction was sent.",
   VAULT_CREATION_ESTIMATE_FAILED: "Could not estimate gas for this vault on Base Sepolia. Try again or use another wallet. No transaction was sent.",
   VAULT_CHECK_FAILED: "Could not verify the vault contract on Base Sepolia. No transaction was sent.",
-  VAULT_BALANCE_UNAVAILABLE: "Could not check the wallet’s Base Sepolia ETH balance. No transaction was sent.",
+  VAULT_BALANCE_UNAVAILABLE: "Could not read your Base Sepolia ETH balance from the wallet or the network. Check your connection and try again. No transaction was sent.",
   VAULT_FEE_UNAVAILABLE: "Could not check the Base Sepolia network fee. No transaction was sent.",
   TRANSACTION_HASH_UNAVAILABLE: "The wallet did not return a valid transaction hash. Check its activity before trying again.",
   TRANSACTION_REVERTED: "The transaction reverted on Base Sepolia.",
@@ -233,28 +233,26 @@ export async function readVault(id, vaultAddress) {
   });
 }
 
-/** The caller must obtain consent: eth_call sends the passphrase unencrypted to the RPC operator. */
-export async function verifyVaultPassphrase(id, passphrase, vaultAddress) {
+/** Check the recorded passphrase without sending the words (even in an eth_call). */
+export async function verifyVaultPassphrase(id, phrase, vaultAddress) {
   id = uint256(id, "INVALID_VAULT_ID");
-  if (typeof passphrase !== "string") throw new ChainError("INVALID_PASSPHRASE");
-  const { baseSepolia } = knownDeployment(vaultAddress);
+  const { baseSepolia, releaseVersion } = knownDeployment(vaultAddress);
   const address = baseSepolia.vaultAddress;
-
-  // Fail over only during harmless preflight; never send plaintext through the
-  // Vite proxy, following a redirect, or to a second endpoint after a failure.
-  const { url, blockTag } = await withRead(BASE, async (provider, url) => {
+  // `verifyPassphrase` takes a plaintext string. Instead, read the same public
+  // bytes32 it compares against. _vaults is at slot 9 in the deployed v0 bytecode
+  // and at slot 10 in v1 (callbackFeeBalance added); the struct hash is at +2.
+  const mappingSlot = { 0: 9n, 1: 10n }[releaseVersion];
+  if (mappingSlot === undefined) throw new ChainError("UNKNOWN_DEPLOYMENT");
+  const slot = (getUint(solidityPackedKeccak256(["uint256", "uint256"], [id, mappingSlot])) + 2n) & MaxUint256;
+  const recorded = await withRead(BASE, async (provider) => {
     const { blockTag } = await latestBlock(provider);
     await vaultSummary(vaultFor(provider, address), id, blockTag);
-    return { url, blockTag };
-  }, BASE.walletRpcUrls);
-  try {
-    return await atEndpoint(BASE, url, (provider) =>
-      vaultFor(provider, address).verifyPassphrase.staticCall(id, passphrase, { blockTag }));
-  } catch (error) {
-    // Never attach a cause, transaction, calldata, or an ethers error message.
-    if (isVaultRevert(error, "VaultNotFound")) throw new ChainError("VAULT_NOT_FOUND");
-    throw new ChainError("VERIFY_UNAVAILABLE");
-  }
+    const hash = await provider.getStorage(address, slot, blockTag);
+    if (!isHexString(hash, 32)) throw new Error("Invalid vault passphrase hash");
+    return hash.toLowerCase();
+  });
+  if (recorded === ZeroHash) return "not-set";
+  return recorded === vaultPassphraseHash(phrase) ? "match" : "mismatch";
 }
 
 /** `owner` is the ERC721 ticket holder, never evidence of vault ownership. */
@@ -569,6 +567,37 @@ function creationRead(signer, method, params, viaProvider) {
   return signer instanceof BaseWalletSigner ? signer.walletRpc(method, params) : deadline(viaProvider);
 }
 
+function parseCreationBalance(value) {
+  if (typeof value === "string" && !/^(?:0x[\da-f]+|\d+)$/i.test(value)) {
+    throw new Error("The balance RPC returned an invalid amount.");
+  }
+  return getUint(value);
+}
+
+async function readCreationBalance(signer, from) {
+  const params = [from.toLowerCase(), "latest"];
+  try {
+    return parseCreationBalance(await creationRead(signer, "eth_getBalance", params, () => signer.provider.getBalance(from)));
+  } catch (error) {
+    const code = writeErrorCode(error);
+    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") {
+      throw preflightError(error, code);
+    }
+
+    // BrowserProvider wraps the same injected wallet. If it can't return the
+    // balance, read the verified account from independent Base Sepolia RPCs.
+    // Only the public account address is sent; signing stays with the wallet.
+    await assertCreationContext(signer, from);
+    try {
+      const balance = await withRead(BASE, async (provider) => parseCreationBalance(await provider.send("eth_getBalance", params)));
+      await assertCreationContext(signer, from);
+      return balance;
+    } catch {
+      return null;
+    }
+  }
+}
+
 async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
   let gasLimit, estimateError;
   try {
@@ -683,7 +712,7 @@ export async function submitVaultCreation(signer, fields) {
   if (!signer?.provider || typeof signer.getAddress !== "function") throw new ChainError("WALLET_DISCONNECTED");
   let data, value, tokens;
   try {
-    const { interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards, listedTokens } = fields;
+    const { interval, grace, passphraseHash = ZeroHash, encryptedNote, sweep, accounts, shares, shards, listedTokens } = fields;
     tokens = listedTokens ?? [];
     if (!Array.isArray(tokens)) throw new ChainError("INVALID_TOKEN_ADDRESS");
     tokens = tokens.map((address) => addressFor(address, "INVALID_TOKEN_ADDRESS"));
@@ -706,19 +735,17 @@ export async function submitVaultCreation(signer, fields) {
         if (writeErrorCode(error)) throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
         return null; // A successful static call may establish contract availability instead.
       }),
-    creationRead(signer, "eth_getBalance", [rpcTx.from, "latest"], () => signer.provider.getBalance(from))
-      .then((balance) => getUint(balance))
-      .catch(async (error) => { try { return getUint(await deadline(() => signer.provider.getBalance(from))); } catch { throw preflightError(error, "VAULT_BALANCE_UNAVAILABLE"); } }),
+    readCreationBalance(signer, from),
   ]);
   if (hasVaultCode === false) throw new ChainError("VAULT_NOT_DEPLOYED");
-  if (balance < value) throw new ChainError("INSUFFICIENT_FUNDS");
+  if (balance !== null && balance < value) throw new ChainError("INSUFFICIENT_FUNDS");
   await Promise.all(tokens.map((address) => requireToken(address, signer)));
   await assertCreationContext(signer, from);
   const gasLimit = await estimateVaultCreation(signer, tx, rpcTx, hasVaultCode);
   const price = await creationFeePerGas(signer);
   // This is the quoted execution fee. The wallet remains authoritative for
   // its final fee settings and Base's separate L1 data fee.
-  if (balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
+  if (balance !== null && balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
   await assertCreationContext(signer, from);
 
   const request = { ...tx, gasLimit, chainId: BASE.chainId };

@@ -3,11 +3,12 @@ import {
   BPS, MAX_BENEFICIARIES, STANDARD_TIMING, durationField, durationText, ethText, percent, walletAddress,
 } from './model';
 import { CHAINS } from './config';
-import { passphraseHash, reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from './draft';
-import { encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
+import { reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from './draft';
+import { decryptPassphraseNote, encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
+import { normalizePassphrase, vaultPassphraseHash } from './passphrase';
 import PrivateRecovery from './PrivateRecovery';
 import TimelinePreview from './TimelinePreview';
-import { Button, Disclosure, FactList, Icon, InlineMessage, PasswordField, SectionHeader } from './ui';
+import { Button, Disclosure, FactList, Icon, InlineMessage, PassphraseField, SectionHeader } from './ui';
 
 const timeUnits = ['days', 'hours', 'minutes', 'seconds'];
 
@@ -36,7 +37,7 @@ export function TimingFields({ timing, onChange }) {
   </div>;
 }
 
-const sectionLabels = { timing: 'timing', beneficiaries: 'beneficiaries', deposit: 'ETH deposit', tokens: 'token options', recovery: 'recovery settings', note: 'private note' };
+const sectionLabels = { timing: 'timing', beneficiaries: 'beneficiaries', deposit: 'ETH deposit', tokens: 'token options', recovery: 'vault passphrase', note: 'private note' };
 
 function SaveButton({ needsBase, onSwitchNetwork, locked, available, submitLabel, formId, className }) {
   if (!available) return <Button className={className} variant="primary" disabled>Creation not yet available</Button>;
@@ -158,10 +159,18 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
     setWorking('save');
     try {
       const { accounts } = review.fields;
-      const hash = passphraseHash(phrase);
+      const words = normalizePassphrase(phrase);
+      const passphraseHash = words ? vaultPassphraseHash(words) : undefined;
       let encryptedNote = '0x';
-      if (noteChoice === 'keep') encryptedNote = vault.encryptedNote;
-      if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, phrase.trim());
+      if (noteChoice === 'keep') {
+        encryptedNote = vault.encryptedNote;
+        if (words && previousMode === 'passphrase') {
+          // Don’t silently assign a new phrase that can’t open the retained note.
+          try { await decryptPassphraseNote(encryptedNote, words); }
+          catch { throw new Error('To keep the current note, use the phrase that opens it. To change the phrase, write a new note.'); }
+        }
+      }
+      if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, words);
       if (noteChoice === 'shards') encryptedNote = prepared.encryptedNote;
       // Fresh key shares are exported privately, never posted as calldata.
       // Keep legacy encrypted shard bytes only for the matching recipients.
@@ -169,7 +178,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         const old = vault?.beneficiaries[row.key];
         return noteChoice === 'keep' && old?.account === accounts[i] ? old.encryptedShard : '0x';
       });
-      const saved = await onSave({ ...review.fields, passphraseHash: hash, encryptedNote, sweep, shards });
+      const saved = await onSave({ ...review.fields, passphraseHash, encryptedNote, sweep, shards });
       if (saved) { setPhrase(''); setNote(''); invalidateShares(); }
     } catch (err) {
       setError(err.message || 'Please check your vault settings.');
@@ -224,13 +233,12 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         </section>
 
         <section className="form-section" id={`${id}-recovery`}>
-          <SectionHeader title="Recovery passphrase">Your beneficiaries can use this phrase to check they have the right vault. It never moves funds.</SectionHeader>
-          <PasswordField label={editing && noteChoice !== 'passphrase' ? 'New passphrase (optional)' : 'Passphrase'} value={phrase} autoComplete="new-password"
+          <SectionHeader title="Vault passphrase">Share this phrase privately so beneficiaries can confirm this vault. It doesn’t release funds.</SectionHeader>
+          <PassphraseField label={review.phraseRequired ? 'Passphrase' : 'Passphrase (optional)'} value={phrase} placeholder="Enter three or more words"
             onChange={e => setPhrase(e.target.value)} aria-invalid={review.wordCount > 0 && !review.phraseReady ? true : undefined}
-            placeholder={editing && noteChoice !== 'passphrase' ? 'Leave blank to keep the current phrase' : 'Enter three or more words'}
-            note={<><span className="phrase-feedback" data-ready={review.phraseReady} aria-live="polite">
-              {review.wordCount >= 3 ? '3+ words ready' : !review.phraseRequired ? 'Current passphrase will stay the same.' : review.wordCount === 0 ? 'Use at least 3 words.' : `${review.wordCount} of 3 words. Add ${3 - review.wordCount} more.`}
-            </span><span>Choose something unique. Don’t reuse a password or wallet recovery words.</span></>}/>
+            note={<><span className="phrase-feedback" data-ready={review.wordCount >= 3} aria-live="polite">
+              {review.wordCount >= 3 ? '3+ words ready' : review.wordCount > 0 ? `${review.wordCount} of 3 words. Add ${3 - review.wordCount} more.` : review.phraseRequired ? 'Use at least 3 words.' : 'Leave blank to keep the current setting.'}
+            </span><span>{noteChoice === 'passphrase' ? 'This also opens your private note. ' : noteChoice === 'keep' && previousMode === 'passphrase' ? 'If you enter a phrase, use the one that already opens your note. ' : ''}Choose uncommon words, not a password or your wallet’s recovery words.</span></>}/>
         </section>
 
         <PrivateRecovery sectionId={`${id}-note`} editing={editing} hasRecoveryData={hasRecoveryData}

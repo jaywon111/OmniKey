@@ -13,7 +13,7 @@ const basePublicRpcUrls = Object.freeze([
 const lasnaPublicRpcUrls = Object.freeze(["https://lasna-rpc.rnk.dev/"]);
 
 // The manifest only changes after both deployments, authorization and funding
-// are verified. Wallet URLs and passphrase verification never use a proxy.
+// are verified. Wallet RPC URLs never use a proxy.
 function manifestDeployment(record, releaseVersion) {
   return Object.freeze({
     releaseVersion,

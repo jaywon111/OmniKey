@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { Interface, JsonRpcSigner, ZeroAddress, ZeroHash, toQuantity } from "ethers";
+import { AbiCoder, Interface, JsonRpcSigner, ZeroAddress, ZeroHash, keccak256, solidityPackedKeccak256, toQuantity } from "ethers";
 import { CHAINS, REACTIVE_ABI, VAULT_ABI } from "../src/config.js";
 import { LEGACY_WATCHER_READ_ABI } from "../src/config.js";
 import {
@@ -41,7 +41,7 @@ function useRpc(t, handle) {
     assert.equal(init.redirect, "error");
     assert.equal(init.credentials, "omit");
     assert.equal(Array.isArray(payload), false, "Some public RPCs do not support batching");
-    assert.ok(["eth_chainId", "eth_getBlockByNumber", "eth_getCode", "eth_getBalance", "eth_call"]
+    assert.ok(["eth_chainId", "eth_getBlockByNumber", "eth_getCode", "eth_getBalance", "eth_getStorageAt", "eth_call"]
       .includes(payload.method), `Unexpected RPC method ${payload.method}`);
     calls.push({ url, ...payload });
     const response = await handle(url, payload, init.signal);
@@ -174,6 +174,34 @@ test("readVault uses one Base snapshot, distinct vault/beneficiary ownership and
   assert.equal(calls.filter(({ method }) => method === "eth_call").length, 4);
 });
 
+test("checks the deployed vault's current passphrase hash without sending the words or a candidate hash", async (t) => {
+  const words = "cedar  órbit cobalt";
+  const replacement = "violet ember canopy";
+  let stored = solidityPackedKeccak256(["string"], [words]);
+  // v0 _vaults is slot 9 and the passphrase is the third word of VaultConfig.
+  const entry = BigInt(keccak256(AbiCoder.defaultAbiCoder().encode(["uint256", "uint256"], [VAULT_ID, 9n])));
+  const slot = toQuantity(entry + 2n);
+  const calls = useRpc(t, (_url, request) => {
+    if (request.method === "eth_getStorageAt") {
+      assert.deepEqual(request.params, [BASE.vaultAddress.toLowerCase(), slot, BLOCK]);
+      return { result: stored };
+    }
+    if (request.method === "eth_call") {
+      assert.equal(VAULT.parseTransaction({ data: request.params[0].data }).name, "getVaultSummary");
+    }
+    return baseRpc(request);
+  });
+  assert.equal(await verifyVaultPassphrase(VAULT_ID, `  ${words}  `), "match");
+  assert.equal(await verifyVaultPassphrase(VAULT_ID, "cedar órbit cobalt"), "mismatch");
+  stored = solidityPackedKeccak256(["string"], [replacement]);
+  assert.equal(await verifyVaultPassphrase(VAULT_ID, words), "mismatch");
+  assert.equal(await verifyVaultPassphrase(VAULT_ID, replacement), "match");
+  stored = ZeroHash;
+  assert.equal(await verifyVaultPassphrase(VAULT_ID, words), "not-set");
+  await assert.rejects(verifyVaultPassphrase(777n, words), { code: "VAULT_NOT_FOUND" });
+  assert.equal(calls.filter(({ method }) => method === "eth_getStorageAt").length, 5);
+});
+
 test("Base falls back from a wrong chain but not from a confirmed missing vault", async (t) => {
   const calls = useRpc(t, (url, payload) => {
     if (url === BASE.rpcs[0]) return { result: "0x1" };
@@ -240,48 +268,6 @@ test("Lasna failures do not prevent concurrent Base reads", async (t) => {
   const [vault, watcher] = await Promise.allSettled([readVault(VAULT_ID), readWatcher(VAULT_ID)]);
   assert.equal(vault.value.id, VAULT_ID);
   assert.equal(watcher.reason.code, "LASNA_RPC_UNAVAILABLE");
-});
-
-test("passphrase sends once to a direct RPC, and failure redacts calldata and response text", async (t) => {
-  const passphrase = "mock secret — not for logging";
-  const calls = useRpc(t, (url, payload) => {
-    if (payload.method === "eth_call" && VAULT.parseTransaction(payload.params[0]).name === "verifyPassphrase") {
-      assert.equal(payload.params[1], BLOCK);
-      assert.equal(VAULT.parseTransaction(payload.params[0]).args[1], passphrase);
-      return new Response(`untrusted RPC details: ${passphrase}`, { status: 502 });
-    }
-    return baseRpc(payload);
-  });
-  await assert.rejects(verifyVaultPassphrase(VAULT_ID, passphrase), (error) => {
-    assert.equal(error.code, "VERIFY_UNAVAILABLE");
-    assert.equal("cause" in error || "data" in error || "transaction" in error, false);
-    for (const text of [String(error), JSON.stringify(error), error.stack, toUserError(error)]) {
-      assert.equal(text.includes(passphrase), false);
-    }
-    return true;
-  });
-  const sensitive = calls.filter(({ method, params }) => method === "eth_call" &&
-    VAULT.parseTransaction(params[0]).name === "verifyPassphrase");
-  assert.equal(sensitive.length, 1);
-  assert.equal(sensitive[0].url, BASE.walletRpcUrls[0]);
-  assert.ok(calls.every(({ url }) => url === BASE.walletRpcUrls[0]));
-});
-
-test("passphrase verification supports harmless preflight fallback and returns the boolean from eth_call", async (t) => {
-  const calls = useRpc(t, (url, payload) => {
-    if (url === BASE.walletRpcUrls[0]) throw new Error("offline before any secret");
-    if (payload.method === "eth_call") {
-      const method = VAULT.parseTransaction(payload.params[0]);
-      if (method.name === "verifyPassphrase") return result(VAULT, method.name, [method.args[1] === "match"]);
-    }
-    return baseRpc(payload);
-  });
-  assert.equal(await verifyVaultPassphrase(VAULT_ID, "match"), true);
-  assert.equal(await verifyVaultPassphrase(VAULT_ID, "mismatch"), false);
-  await assert.rejects(verifyVaultPassphrase(501n, "never needed"), { code: "VAULT_NOT_FOUND" });
-  assert.equal(calls.filter(({ method, params }) => method === "eth_call" &&
-    VAULT.parseTransaction(params[0]).name === "verifyPassphrase").length, 2);
-  assert.ok(calls.filter(({ url }) => url === BASE.walletRpcUrls[0]).every(({ method }) => method === "eth_chainId"));
 });
 
 test("receipt decoding uses indexed VaultCreated owner and only vault-address ERC721 mints", () => {
@@ -434,17 +420,19 @@ test("standalone switch rechecks that the chain and expected account really stay
 });
 
 const CREATE_FIELDS = {
-  interval: 60n, grace: 30n, passphraseHash: `0x${"9c".repeat(32)}`, encryptedNote: NOTE,
+  interval: 60n, grace: 30n, encryptedNote: NOTE,
   sweep: true, accounts: [HEIR, OTHER], shares: [7000, 3000], shards: ["0xbeef", "0x"], value: 123n,
 };
 const CREATE_GAS = 220_000n;
 const GAS_PRICE = 5n;
 const TX_HASH = `0x${"a2".repeat(32)}`;
 
-function useCreationWallet(t, overrides = {}) {
+function useCreationWallet(t, overrides = {}, { allowPublicBalanceRead = false } = {}) {
   const calls = [];
-  const publicRequests = t.mock.method(globalThis, "fetch", () => assert.fail("Creation must preflight through the selected wallet"));
-  t.after(() => assert.equal(publicRequests.mock.callCount(), 0));
+  if (!allowPublicBalanceRead) {
+    const publicRequests = t.mock.method(globalThis, "fetch", () => assert.fail("Creation must use the wallet unless its balance read fails"));
+    t.after(() => assert.equal(publicRequests.mock.callCount(), 0));
+  }
   useWallet(t, async (request) => {
     const { method, params } = request;
     calls.push(request);
@@ -471,7 +459,8 @@ function assertNoCreationPrompt(calls) {
   assert.ok(calls.every(({ method }) => !["eth_sendTransaction", "eth_requestAccounts", "wallet_switchEthereumChain", "wallet_addEthereumChain"].includes(method)));
 }
 
-test("creation preflights and sends the exact 60n/30n Quick Test calldata and returns the hash before wallet indexing", async (t) => {
+test("creation sends exact Quick Test calldata with a passphrase hash and returns before wallet indexing", async (t) => {
+  const passphraseHash = solidityPackedKeccak256(["string"], ["cedar orbit cobalt"]);
   let rpcReceipt = null;
   const calls = useCreationWallet(t, {
     eth_sendTransaction: () => TX_HASH,
@@ -481,7 +470,9 @@ test("creation preflights and sends the exact 60n/30n Quick Test calldata and re
     },
   });
   const signer = await getVaultSigner(OWNER, { switchNetwork: false });
-  const response = await submitVaultCreation(signer, { ...CREATE_FIELDS, listedTokens: [TOKEN_ADDRESS] });
+  const response = await submitVaultCreation(signer, {
+    ...CREATE_FIELDS, listedTokens: [TOKEN_ADDRESS], passphraseHash,
+  });
   assert.equal(response.hash, TX_HASH);
   assert.ok(calls.every(({ method }) => !["eth_getTransactionByHash", "eth_getTransactionReceipt", "eth_blockNumber"].includes(method)));
 
@@ -496,7 +487,7 @@ test("creation preflights and sends the exact 60n/30n Quick Test calldata and re
   assert.equal(BigInt(estimated.value), CREATE_FIELDS.value);
   const decoded = VAULT.parseTransaction(estimated);
   assert.equal(decoded.name, "createVault");
-  assert.deepEqual(decoded.args.toArray(true), [60n, 30n, CREATE_FIELDS.passphraseHash, NOTE, true,
+  assert.deepEqual(decoded.args.toArray(true), [60n, 30n, passphraseHash, NOTE, true,
     [HEIR, OTHER], [7000n, 3000n], ["0xbeef", "0x"], [TOKEN_ADDRESS]]);
   assert.ok(calls.some(({ method, params }) => method === "eth_getCode" && params[0] === TOKEN_ADDRESS));
   assert.ok(calls.findIndex(({ method }) => method === "eth_gasPrice") < calls.indexOf(sent[0]));
@@ -505,7 +496,7 @@ test("creation preflights and sends the exact 60n/30n Quick Test calldata and re
   const event = (name, values) => ({ address: BASE.vaultAddress, ...VAULT.encodeEventLog(name, values) });
   rpcReceipt = { transactionHash: TX_HASH, blockNumber: BLOCK, status: "0x1", logs: [
     event("Transfer", [ZeroAddress, HEIR, 1n]), event("Transfer", [ZeroAddress, OTHER, 2n]),
-    event("VaultCreated", [VAULT_ID, OWNER, 60n, 30n, 2n, CREATE_FIELDS.passphraseHash]),
+    event("VaultCreated", [VAULT_ID, OWNER, 60n, 30n, 2n, passphraseHash]),
   ] };
   const receipt = await response.wait(1, 500);
   assert.equal(receipt.hash, TX_HASH);
@@ -643,6 +634,63 @@ test("an unsupported wallet code probe can fall back to a successful static crea
   assert.equal((await submitVaultCreation(signer, CREATE_FIELDS)).hash, TX_HASH);
   const [estimate] = calls.find(({ method }) => method === "eth_estimateGas").params;
   assert.deepEqual(calls.find(({ method }) => method === "eth_call").params, [estimate, "latest"]);
+});
+
+test("creation can read the selected account's balance when the mobile wallet does not support eth_getBalance", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_getBalance: () => { throw { code: 4200, message: "Balance lookup is not supported by this wallet" }; },
+    eth_sendTransaction: () => TX_HASH,
+  }, { allowPublicBalanceRead: true });
+  const reads = useRpc(t, (url, { method, params }) => {
+    if (method === "eth_chainId") return { result: url === BASE.rpcs[0] ? "0x1" : BASE.hexChainId };
+    assert.equal(url, BASE.rpcs[1]);
+    assert.equal(method, "eth_getBalance");
+    assert.deepEqual(params, [OWNER, "latest"]);
+    return { result: "0x10000000" };
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  assert.equal((await submitVaultCreation(signer, CREATE_FIELDS)).hash, TX_HASH);
+  assert.equal(calls.filter(({ method }) => method === "eth_getBalance").length, 1);
+  assert.deepEqual(reads.map(({ method }) => method), ["eth_chainId", "eth_chainId", "eth_getBalance"]);
+  assert.equal(calls.filter(({ method }) => method === "eth_sendTransaction").length, 1);
+});
+
+test("an invalid wallet balance uses the Base RPC balance without skipping funds validation", async (t) => {
+  const calls = useCreationWallet(t, { eth_getBalance: () => " " }, { allowPublicBalanceRead: true });
+  const reads = useRpc(t, (_, { method, params }) => {
+    if (method === "eth_chainId") return { result: BASE.hexChainId };
+    assert.equal(method, "eth_getBalance");
+    assert.deepEqual(params, [OWNER, "latest"]);
+    return { result: "0x0" };
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), { code: "INSUFFICIENT_FUNDS" });
+  assert.deepEqual(reads.map(({ method }) => method), ["eth_chainId", "eth_getBalance"]);
+  assertNoCreationPrompt(calls);
+  assert.ok(calls.every(({ method }) => method !== "eth_estimateGas"));
+});
+
+test("creation stops if balance is unavailable everywhere and keeps the wallet reason", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_getBalance: () => { throw { code: 4200, message: "Balance lookup is not supported by this wallet" }; },
+  }, { allowPublicBalanceRead: true });
+  useRpc(t, () => new Response(null, { status: 503 }));
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), (error) => {
+    assert.equal(error.code, "VAULT_BALANCE_UNAVAILABLE");
+    assert.match(describeTransactionError(error), /No transaction was sent.*Balance lookup is not supported by this wallet/);
+    return true;
+  });
+  assertNoCreationPrompt(calls);
+});
+
+test("a wallet disconnection is not treated as a balance outage", async (t) => {
+  const calls = useCreationWallet(t, {
+    eth_getBalance: () => { throw { code: 4900, message: "Wallet disconnected" }; },
+  });
+  const signer = await getVaultSigner(OWNER, { switchNetwork: false });
+  await assert.rejects(submitVaultCreation(signer, CREATE_FIELDS), { code: "WALLET_DISCONNECTED" });
+  assertNoCreationPrompt(calls);
 });
 
 test("creation refuses a wallet that covers the deposit but not the estimated native fee", async (t) => {
