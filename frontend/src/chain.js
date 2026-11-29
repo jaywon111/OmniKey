@@ -684,17 +684,35 @@ async function waitForWalletReceipt(signer, hash, rpcTx, confirmations = 1, time
   const id = hash.toLowerCase();
   while (expires > Date.now()) {
     const receipt = await deadline(async () => {
-      if (getUint(await signer.walletRpc("eth_chainId", [])) !== BigInt(BASE.chainId)) {
-        throw new ChainError("WALLET_WRONG_CHAIN");
+      try {
+        const walletChain = getUint(await signer.walletRpc("eth_chainId", []));
+        if (walletChain !== BigInt(BASE.chainId)) {
+          throw new ChainError("WALLET_WRONG_CHAIN");
+        }
+      } catch (error) {
+        if (error instanceof ChainError) throw error;
       }
-      const raw = await signer.walletRpc("eth_getTransactionReceipt", [hash]);
+
+      let raw;
+      try {
+        raw = await signer.walletRpc("eth_getTransactionReceipt", [hash]);
+      } catch {
+        raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [hash]));
+      }
       if (raw == null) return null;
+
       const status = getNumber(getUint(raw.status));
       const blockNumber = getNumber(getUint(raw.blockNumber));
       if (!isHexString(raw.transactionHash, 32) || raw.transactionHash.toLowerCase() !== id ||
           !Array.isArray(raw.logs) || status > 1) throw new ChainError("BAD_RECEIPT");
+
       if (confirmations > 1) {
-        const latest = getNumber(getUint(await signer.walletRpc("eth_blockNumber", [])));
+        let latest;
+        try {
+          latest = getNumber(getUint(await signer.walletRpc("eth_blockNumber", [])));
+        } catch {
+          latest = getNumber(getUint(await withRead(BASE, (provider) => provider.send("eth_blockNumber", []))));
+        }
         if (latest - blockNumber + 1 < confirmations) return null;
       }
       return { ...raw, hash: raw.transactionHash, blockNumber, status };
