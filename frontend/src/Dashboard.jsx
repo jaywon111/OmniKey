@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getAddress, ZeroHash } from 'ethers';
 import { CHAINS, LEGACY_DEPLOYMENT, deploymentFor } from './config';
-import { creationFromReceipt, describeTransactionError, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
+import { creationFromReceipt, describeTransactionError, resolveCreationFromTxHash, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
 import { UserInputError, isTerminal, readRoute, routeUrl } from './model';
 import { Button, Icon, InlineMessage, Mark, PageHeader } from './ui';
 import Setup from './Setup';
@@ -284,23 +284,46 @@ export default function App() {
         // The contract treats zero as “leave the existing passphrase unchanged”.
         return contract.updateVaultConfig(currentVault.id, interval, grace, passphraseHash, encryptedNote, sweep, accounts, shares, shards);
       },
-      success: receipt => {
+      success: async receipt => {
         if (currentVault) {
           setReceiptTickets(tickets => ({ ...tickets, [`${currentVault.contractAddress}/${currentVault.id}`]: mintedTickets(receipt, currentVault.contractAddress) }));
           setEditId('');
           focusHeading();
           return 'Plan updated. New claim tickets were issued.';
         }
-        const created = creationFromReceipt(receipt);
         const activeAddress = CHAINS.baseSepolia.vaultAddress;
+        let created;
+        try {
+          created = creationFromReceipt(receipt);
+        } catch {
+          created = await resolveCreationFromTxHash(receipt.hash || hash, activeAddress);
+        }
         setReceiptTickets(tickets => ({ ...tickets, [`${activeAddress}/${created.id}`]: created.tickets }));
-        setRecentTxs(persistRecentTx({ hash, action: 'createVault', vaultAddress: activeAddress, vaultId: String(created.id) }));
+        setRecentTxs(persistRecentTx({ hash: receipt.hash || hash, action: 'createVault', vaultAddress: activeAddress, vaultId: String(created.id) }));
         navigate('vault', { id: String(created.id), contractAddress: activeAddress, keepNotice: true });
         return `Vault #${created.id} created. Your first check-in clock has started.`;
       },
       after: currentVault ? refresh : undefined,
       fallback: currentVault ? 'The wallet could not save these changes.' : 'The wallet could not complete the vault transaction.',
     });
+  }
+
+  const [resolvingTx, setResolvingTx] = useState(false);
+  async function handleResolveRecentTx(entry) {
+    if (!entry?.hash || resolvingTx) return;
+    setResolvingTx(true);
+    try {
+      const activeAddress = entry.vaultAddress || CHAINS.baseSepolia.vaultAddress;
+      const created = await resolveCreationFromTxHash(entry.hash, activeAddress);
+      setReceiptTickets(tickets => ({ ...tickets, [`${activeAddress}/${created.id}`]: created.tickets }));
+      setRecentTxs(persistRecentTx({ ...entry, vaultAddress: activeAddress, vaultId: String(created.id) }));
+      navigate('vault', { id: String(created.id), contractAddress: activeAddress, keepNotice: true });
+      setNotice({ kind: 'success', text: `Found Vault #${created.id} from your transaction.`, hash: entry.hash });
+    } catch (err) {
+      setNotice({ kind: 'error', text: toUserError(err, 'Could not read a VaultCreated event from that receipt yet.'), hash: entry.hash });
+    } finally {
+      setResolvingTx(false);
+    }
   }
 
   const heading = editing ? { title: 'Edit your vault', kicker: 'Plan settings', description: 'Update the timing, beneficiaries, or recovery instructions.' } : headings[route.view];
@@ -332,7 +355,9 @@ export default function App() {
       {recentTxs.length > 0 && !notice?.hash && <InlineMessage kind="info" className="tx-message">
         Recent sent tx: <code>{recentTxs[0].hash.slice(0, 10)}…{recentTxs[0].hash.slice(-6)}</code>
         {' '}<a href={`${CHAINS.baseSepolia.explorer}/tx/${recentTxs[0].hash}`} target="_blank" rel="noreferrer">View receipt <span aria-hidden="true">↗</span></a>
-        {recentTxs[0].vaultId && <> · <button type="button" className="link-button" onClick={() => navigate('vault', { id: recentTxs[0].vaultId, contractAddress: recentTxs[0].vaultAddress || CHAINS.baseSepolia.vaultAddress })}>Open Vault #{recentTxs[0].vaultId}</button></>}
+        {recentTxs[0].vaultId
+          ? <> · <button type="button" className="link-button" onClick={() => navigate('vault', { id: recentTxs[0].vaultId, contractAddress: recentTxs[0].vaultAddress || CHAINS.baseSepolia.vaultAddress })}>Open Vault #{recentTxs[0].vaultId}</button></>
+          : <> · <button type="button" className="link-button" disabled={resolvingTx} onClick={() => void handleResolveRecentTx(recentTxs[0])}>{resolvingTx ? 'Checking…' : 'Find vault'}</button></>}
       </InlineMessage>}
       {route.view !== 'setup' && route.id && !deployment && <InlineMessage kind="error">This link does not identify a supported OmniKey vault contract. Open another vault using its number.</InlineMessage>}
       {route.view === 'vault' && !editing && <VaultView id={route.id} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSetup={() => navigate('setup')} onBeneficiary={() => navigate('beneficiary')} account={account} busy={locked} runTx={runTx} onEdit={() => { setEditId(route.id); focusHeading(); }}/>}

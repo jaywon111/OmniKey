@@ -342,6 +342,41 @@ export function creationFromReceipt(receipt) {
   return { id: events[0].vaultId, tickets };
 }
 
+
+export async function resolveCreationFromTxHash(txHash, vaultAddress = BASE.vaultAddress) {
+  if (!isHexString(txHash, 32)) throw new ChainError("INVALID_TX_HASH");
+  const raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [txHash]));
+  if (!raw || !Array.isArray(raw.logs)) throw new ChainError("RECEIPT_PENDING");
+  const status = raw.status != null ? getNumber(getUint(raw.status)) : 1;
+  if (status === 0) throw new ChainError("TRANSACTION_REVERTED");
+  const receipt = { ...raw, hash: raw.transactionHash || txHash, status };
+  try {
+    return creationFromReceipt(receipt);
+  } catch {
+    const expected = knownDeployment(vaultAddress).baseSepolia.vaultAddress.toLowerCase();
+    const tickets = [];
+    let vaultId = null;
+    for (const log of receipt.logs) {
+      if (log?.address?.toLowerCase() !== expected) continue;
+      if (log.topics?.[0]?.toLowerCase() === VAULT_CREATED) {
+        try {
+          const parsed = VAULT.parseLog(log);
+          if (parsed?.args?.vaultId != null) vaultId = parsed.args.vaultId;
+        } catch {}
+      } else if (log.topics?.[0]?.toLowerCase() === TICKET_TRANSFER) {
+        try {
+          const parsed = VAULT.parseLog(log);
+          if (parsed?.args?.from === ZeroAddress && parsed?.args?.to && parsed.args.to !== ZeroAddress) {
+            tickets.push({ id: parsed.args.tokenId, account: parsed.args.to });
+          }
+        } catch {}
+      }
+    }
+    if (vaultId == null) throw new ChainError("CREATION_NOT_IDENTIFIED");
+    return { id: vaultId, tickets };
+  }
+}
+
 /** Return the injected EIP-1193 provider (not the public Base RPC), or null. */
 export function getWalletProvider() {
   const wallet = globalThis.window?.ethereum;
