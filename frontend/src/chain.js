@@ -563,8 +563,19 @@ async function assertCreationContext(signer, from) {
   }
 }
 
-function creationRead(signer, method, params, viaProvider) {
-  return signer instanceof BaseWalletSigner ? signer.walletRpc(method, params) : deadline(viaProvider);
+async function creationRead(signer, method, params, viaProvider) {
+  if (!(signer instanceof BaseWalletSigner)) return deadline(viaProvider);
+  try {
+    return await signer.walletRpc(method, params);
+  } catch (error) {
+    const code = writeErrorCode(error);
+    if (code && code !== "WALLET_ERROR" && code !== "RPC_ERROR") throw error;
+    return withRead(BASE, async (provider) => {
+      if (method === "eth_getCode") return provider.getCode(params[0], params[1] ?? "latest");
+      if (method === "eth_call") return provider.call(params[0]);
+      return provider.send(method, params);
+    });
+  }
 }
 
 function parseCreationBalance(value) {
@@ -736,7 +747,7 @@ export async function submitVaultCreation(signer, fields) {
   const [hasVaultCode, balance] = await Promise.all([
     creationRead(signer, "eth_getCode", [rpcTx.to, "latest"], () => signer.provider.getCode(to))
       .then(hasBytecode).catch((error) => {
-        if (writeErrorCode(error)) throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
+        if (writeErrorCode(error) && writeErrorCode(error) !== "WALLET_ERROR" && writeErrorCode(error) !== "RPC_ERROR") throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
         return null; // A successful static call may establish contract availability instead.
       }),
     readCreationBalance(signer, from),
