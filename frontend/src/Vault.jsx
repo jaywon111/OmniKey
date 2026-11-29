@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { parseUnits } from 'ethers';
 import { deploymentFor } from './config.js';
-import { readWatcher, requireToken, toUserError } from './chain';
+import { readWatcher, requireToken, toUserError, listOwnerVaults } from './chain';
 import { STANDARD_TIMING, UserInputError, durationText, ethText, isTerminal, parseEth, percent, validateTiming, VAULT_STATUSES, walletAddress } from './model';
 import { vaultReleaseState } from './release.js';
 import { Button, Disclosure, FactList, Icon, InlineMessage, SectionHeader, SignalPlot, Time, VaultLookup } from './ui';
@@ -203,6 +203,19 @@ function VaultActions({ vault, release, account, locked, runTx, refresh, onEdit 
 }
 
 export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, onBeneficiary, account, busy, runTx, onEdit }) {
+  const [ownedVaults, setOwnedVaults] = useState({ kind: 'idle', items: [] });
+  useEffect(() => {
+    let active = true;
+    if (!account || vault) {
+      setOwnedVaults({ kind: 'idle', items: [] });
+      return () => { active = false; };
+    }
+    setOwnedVaults(prev => ({ kind: 'loading', items: prev.items || [] }));
+    listOwnerVaults(account, vault?.contractAddress)
+      .then(items => { if (active) setOwnedVaults({ kind: 'ready', items }); })
+      .catch(() => { if (active) setOwnedVaults({ kind: 'ready', items: [] }); });
+    return () => { active = false; };
+  }, [account, vault]);
   const [exampleStart] = useState(() => Math.floor(Date.now() / 1_000));
   const stale = load.kind === 'error';
   const locked = busy || stale || load.kind === 'refreshing';
@@ -229,9 +242,20 @@ export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, o
           ['Check-in every', durationText(vault.intervalSeconds, 4)],
           ['Grace buffer', durationText(vault.graceSeconds, 4)],
           ...baseClockFacts(vault, release),
-        ]}/><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Beneficiary details</Button></section> : <VaultLookup key={id} currentId={id} onOpen={onOpen}>
-          <span>Was a vault shared with you?</span><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Open Claim</Button>
-        </VaultLookup>}
+        ]}/><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Beneficiary details</Button></section> : <>
+          {account && <section className="vault-funds">
+            <div className="minor-label"><Icon name="wallet" size={17}/> Your vaults</div>
+            {ownedVaults.kind === 'loading' && ownedVaults.items.length === 0 ? <p className="microcopy">Checking Base Sepolia for vaults owned by your wallet…</p>
+              : ownedVaults.items.length > 0 ? <ul className="owned-vault-list">{ownedVaults.items.map(item => <li key={String(item.id)}>
+                <div><strong>Vault #{String(item.id)}</strong> · <span>{ethText(item.ethEscrowed)} ETH</span> · <span>{item.beneficiaries.length} {item.beneficiaries.length === 1 ? 'beneficiary' : 'beneficiaries'}</span></div>
+                <Button variant="quiet" trailing="arrow" onClick={() => onOpen(String(item.id))}>Open</Button>
+              </li>)}</ul>
+              : <p className="microcopy">No vaults found yet for this wallet on Base Sepolia.</p>}
+          </section>}
+          <VaultLookup key={id} currentId={id} onOpen={onOpen}>
+            <span>Was a vault shared with you?</span><Button variant="quiet" className="text-link" trailing="arrow" onClick={onBeneficiary}>Open Claim</Button>
+          </VaultLookup>
+        </>}
       </div>
     </div>
     <div className="vault-timeline">

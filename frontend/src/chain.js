@@ -343,6 +343,75 @@ export function creationFromReceipt(receipt) {
 }
 
 
+
+export async function listOwnerVaults(ownerAddress, vaultAddress = BASE.vaultAddress) {
+  let normalizedOwner;
+  try {
+    normalizedOwner = getAddress(ownerAddress).toLowerCase();
+  } catch {
+    return [];
+  }
+  const deployment = knownDeployment(vaultAddress);
+  const targetAddress = deployment.baseSepolia.vaultAddress;
+  const expected = targetAddress.toLowerCase();
+  const candidateIds = new Set();
+
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem("omnikey.recentTxs.v1") || "[]");
+    if (Array.isArray(saved)) {
+      for (const item of saved) {
+        if (item?.vaultId && /^d+$/.test(String(item.vaultId))) {
+          candidateIds.add(String(item.vaultId));
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const latestHex = await withRead(BASE, (provider) => provider.send("eth_blockNumber", []));
+    const latest = Number(getUint(latestHex));
+    if (Number.isFinite(latest) && latest > 0) {
+      const totalSpan = 60_000;
+      const chunkSize = 10_000;
+      const startFloor = Math.max(0, latest - totalSpan);
+      for (let to = latest; to >= startFloor; to -= chunkSize) {
+        const from = Math.max(startFloor, to - chunkSize + 1);
+        const logs = await withRead(BASE, (provider) => provider.send("eth_getLogs", [{
+          address: targetAddress,
+          topics: [VAULT_CREATED],
+          fromBlock: "0x" + from.toString(16),
+          toBlock: "0x" + to.toString(16),
+        }]));
+        if (Array.isArray(logs)) {
+          for (const log of logs) {
+            if (log?.address?.toLowerCase() !== expected) continue;
+            try {
+              const parsed = VAULT.parseLog(log);
+              if (parsed?.args?.vaultId != null) {
+                candidateIds.add(String(parsed.args.vaultId));
+              }
+            } catch {}
+          }
+        }
+        if (from === startFloor) break;
+      }
+    }
+  } catch {}
+
+  const ids = Array.from(candidateIds).sort((a, b) => Number(BigInt(b) - BigInt(a)));
+  const results = await Promise.all(ids.map(async (vaultId) => {
+    try {
+      const vault = await readVault(BigInt(vaultId), targetAddress);
+      if (vault?.owner?.toLowerCase() === normalizedOwner) return vault;
+      return null;
+    } catch {
+      return null;
+    }
+  }));
+
+  return results.filter(Boolean);
+}
+
 export async function resolveCreationFromTxHash(txHash, vaultAddress = BASE.vaultAddress) {
   if (!isHexString(txHash, 32)) throw new ChainError("INVALID_TX_HASH");
   const raw = await withRead(BASE, (provider) => provider.send("eth_getTransactionReceipt", [txHash]));
