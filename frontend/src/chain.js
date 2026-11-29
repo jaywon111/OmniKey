@@ -605,14 +605,18 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
     if (gasLimit === 0n) throw new Error("The wallet returned a zero gas estimate.");
   } catch (error) {
     if (decodeWriteRevert(error)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: error });
-    if (writeErrorCode(error)) throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
-    estimateError = error;
+    if (writeErrorCode(error) && writeErrorCode(error) !== "WALLET_ERROR" && writeErrorCode(error) !== "RPC_ERROR") {
+      throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
+    }
+    try {
+      gasLimit = getUint(await withRead(BASE, (provider) => provider.send("eth_estimateGas", [rpcTx])));
+      if (gasLimit === 0n) gasLimit = undefined;
+    } catch (fallbackError) {
+      estimateError = fallbackError ?? error;
+    }
   }
 
   if (!hasVaultCode || estimateError) {
-    // Some wallet RPCs hide estimate-gas revert data. Simulate the very same
-    // call to recover it; also use a decodable call to prove code if getCode
-    // was unavailable. A successful call is not a substitute for a gas quote.
     await assertCreationContext(signer, tx.from);
     let callError;
     try {
@@ -626,8 +630,8 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
       }
       callError = error;
     }
-    if (estimateError) {
-      throw preflightError(callError ? [estimateError, callError] : estimateError, "VAULT_CREATION_ESTIMATE_FAILED");
+    if (estimateError && callError) {
+      throw preflightError([estimateError, callError], "VAULT_CREATION_ESTIMATE_FAILED");
     }
   }
   return gasLimit;
@@ -745,10 +749,10 @@ export async function submitVaultCreation(signer, fields) {
   const price = await creationFeePerGas(signer);
   // This is the quoted execution fee. The wallet remains authoritative for
   // its final fee settings and Base's separate L1 data fee.
-  if (balance !== null && balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
+  if (balance !== null && gasLimit != null && price != null && balance < value + gasLimit * price) throw new ChainError("INSUFFICIENT_FUNDS");
   await assertCreationContext(signer, from);
 
-  const request = { ...tx, gasLimit, chainId: BASE.chainId };
+  const request = { ...tx, ...(gasLimit != null ? { gasLimit } : {}), chainId: BASE.chainId };
   if (!(signer instanceof BaseWalletSigner)) return signer.sendTransaction(request);
   // JsonRpcSigner.sendTransaction waits for a wallet RPC to index the hash.
   // Return it immediately and poll receipts separately, even on wallets that
