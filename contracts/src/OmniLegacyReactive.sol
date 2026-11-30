@@ -7,6 +7,7 @@ import {OmniLegacyVault} from "./OmniLegacyVault.sol";
 
 contract OmniLegacyReactive is AbstractReactive {
     bytes32 public constant VAULT_TIMER_SYNCED_TOPIC0 = keccak256("VaultTimerSynced(uint256,uint64,uint64,uint64,uint64,bool)");
+    bytes32 private constant OWNER_ACTIVITY_RECORDED_TOPIC0 = keccak256("OwnerActivityRecorded(uint256,uint64,uint64)");
     bytes32 public constant SETTLEMENT_REQUESTED_TOPIC0 = keccak256("SettlementRequested(uint256,address,uint64,uint64)");
     bytes32 public constant VAULT_DISTRIBUTED_TOPIC0 = keccak256("VaultDistributed(uint256,uint256)");
     bytes32 public constant VAULT_CLOSED_TOPIC0 = keccak256("VaultClosed(uint256,address,uint256)");
@@ -37,6 +38,7 @@ contract OmniLegacyReactive is AbstractReactive {
     uint64 public immutable callbackGasLimit;
 
     mapping(uint256 => MonitoredVault) public monitoredVaults;
+    mapping(uint256 => uint64) private _activityCallbackVersion;
     uint256[] private _pendingWarnings;
     mapping(uint256 => uint256) private _warningPositions; // index + 1
     uint256 private _cursor;
@@ -62,6 +64,7 @@ contract OmniLegacyReactive is AbstractReactive {
         callbackGasLimit = callbackGasLimit_;
 
         _subscribe(originChainId_, vaultContract_, VAULT_TIMER_SYNCED_TOPIC0);
+        _subscribe(originChainId_, vaultContract_, OWNER_ACTIVITY_RECORDED_TOPIC0);
         _subscribe(originChainId_, vaultContract_, SETTLEMENT_REQUESTED_TOPIC0);
         _subscribe(originChainId_, vaultContract_, VAULT_DISTRIBUTED_TOPIC0);
         _subscribe(originChainId_, vaultContract_, VAULT_CLOSED_TOPIC0);
@@ -81,6 +84,8 @@ contract OmniLegacyReactive is AbstractReactive {
 
         if (topic == VAULT_TIMER_SYNCED_TOPIC0 && log_.opCode == 2 && log_.data.length == 160) {
             _track(vaultId, mv, log_.data);
+        } else if (topic == OWNER_ACTIVITY_RECORDED_TOPIC0 && log_.opCode == 2 && log_.data.length == 64) {
+            _syncOwnerActivity(vaultId, mv, log_.data);
         } else if (topic == SETTLEMENT_REQUESTED_TOPIC0 && log_.opCode == 3 && log_.data.length == 64) {
             _requestRelease(vaultId, mv, log_.data);
         } else if ((topic == VAULT_DISTRIBUTED_TOPIC0 && log_.opCode == 2 && log_.data.length == 32) ||
@@ -110,6 +115,15 @@ contract OmniLegacyReactive is AbstractReactive {
             _warningPositions[vaultId] = _pendingWarnings.length;
         }
         emit VaultTracked(vaultId, interval, grace, lastActiveAt, version);
+    }
+
+    function _syncOwnerActivity(uint256 vaultId, MonitoredVault storage mv, bytes calldata data) private {
+        (uint64 activityAt, uint64 version) = abi.decode(data, (uint64, uint64));
+        if (activityAt == 0 || version < mv.timerVersion || version <= _activityCallbackVersion[vaultId]) return;
+        _activityCallbackVersion[vaultId] = version;
+        _dispatch(vaultId, "onSyncOwnerActivity", abi.encodeCall(
+            OmniLegacyVault.onSyncOwnerActivity, (address(0), vaultId, activityAt, version)
+        ));
     }
 
     function _requestRelease(uint256 vaultId, MonitoredVault storage mv, bytes calldata data) private {

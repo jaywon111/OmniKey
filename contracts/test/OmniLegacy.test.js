@@ -91,7 +91,8 @@ describe('OmniKey Base → Lasna → Base', function () {
 
     await time.setNextBlockTimestamp(start + 90);
     const requested = await (await vault.connect(stranger).requestSettlement(id)).wait();
-    const payload = queued(await relay(event(requested, vault, 'SettlementRequested')));
+    const reaction = await relay(event(requested, vault, 'SettlementRequested'));
+    const payload = queued(reaction);
     expect(vault.interface.decodeFunctionData('onExecuteDistribution', payload).toArray()).to.deep.equal([ethers.ZeroAddress, id, 1n]);
     expect((await watcher.monitoredVaults(id)).settled).to.equal(false);
     expect((await vault.getVaultSummary(id)).ethEscrowed).to.equal(DEPOSIT);
@@ -104,6 +105,9 @@ describe('OmniKey Base → Lasna → Base', function () {
     await relay(event(paid, vault, 'VaultDistributed'));
     const final = await watcher.monitoredVaults(id);
     expect([final.active, final.settled]).to.deep.equal([false, true]);
+    if (process.env.OMNI_TRACE === '1') {
+      console.log(`Origin (release request): ${requested.hash}\nReactive (settlement relay): ${reaction.hash}\nCallback (Base payout): ${paid.hash}`);
+    }
   });
 
   it('replaces timing on edit and heartbeat, ignores stale events, and stops for close', async function () {
@@ -117,7 +121,8 @@ describe('OmniKey Base → Lasna → Base', function () {
     await relay(updated);
     await relay(original);
     const afterEdit = await watcher.monitoredVaults(id);
-    expect([afterEdit.lastActiveAt, afterEdit.timerVersion, afterEdit.intervalSeconds, afterEdit.graceSeconds]).to.deep.equal([BigInt(start), 2n, 125n, 20n]);
+    const editedAt = (await ethers.provider.getBlock(edited.blockNumber)).timestamp;
+    expect([afterEdit.lastActiveAt, afterEdit.timerVersion, afterEdit.intervalSeconds, afterEdit.graceSeconds]).to.deep.equal([BigInt(editedAt), 2n, 125n, 20n]);
     await expect(deliver(oldWarning)).not.to.emit(vault, 'TimerWarning80');
     await time.setNextBlockTimestamp(start + 55);
     const ping = await (await vault.connect(owner).ping(id)).wait();
@@ -131,6 +136,44 @@ describe('OmniKey Base → Lasna → Base', function () {
     const final = await watcher.monitoredVaults(id);
     expect([final.active, final.closed, final.settled]).to.deep.equal([false, true, false]);
     expect(queued(await cron(start + 155))).to.equal(null);
+  });
+
+  it('resets on an owner deposit without a check-in, with Base protection before callback delivery', async function () {
+    const { vault, watcher, proxy, owner, stranger, create, relay, cron, queued, deliver } = await loadFixture(fixture);
+    const { id, receipt, start } = await create();
+    await relay(event(receipt, vault, 'VaultTimerSynced'));
+    const warning = queued(await cron(start + 48));
+    await expect(deliver(warning)).to.emit(vault, 'TimerWarning80');
+
+    const outsideDeposit = await (await vault.connect(stranger).depositAssets(id, [], [], { value: 1n })).wait();
+    expect(event(outsideDeposit, vault, 'OwnerActivityRecorded')).to.be.undefined;
+    const unchanged = await vault.getVaultSummary(id);
+    expect([unchanged.lastActiveAt, unchanged.status]).to.deep.equal([BigInt(start), 1n]);
+
+    await time.setNextBlockTimestamp(start + 90);
+    const request = await (await vault.requestSettlement(id)).wait();
+    const oldPayout = queued(await relay(event(request, vault, 'SettlementRequested')));
+    const activityAt = start + 95;
+    await time.setNextBlockTimestamp(activityAt);
+    const deposit = await (await vault.connect(owner).depositAssets(id, [], [], { value: 1n })).wait();
+    expect(event(deposit, vault, 'HeartbeatPinged')).to.be.undefined;
+    const reset = await vault.getVaultSummary(id);
+    expect([reset.lastActiveAt, reset.status]).to.deep.equal([BigInt(activityAt), 0n]);
+    expect(await vault.settlementRequested(id)).to.equal(false);
+    await expect(deliver(oldPayout)).to.be.revertedWithCustomError(vault, 'StaleTimerVersion');
+    await expect(vault.requestSettlement.staticCall(id)).to.be.revertedWithCustomError(vault, 'DeadlineNotReached');
+
+    await relay(event(deposit, vault, 'VaultTimerSynced'));
+    const recorded = event(deposit, vault, 'OwnerActivityRecorded');
+    const payload = queued(await relay(recorded));
+    expect(vault.interface.decodeFunctionData('onSyncOwnerActivity', payload).toArray())
+      .to.deep.equal([ethers.ZeroAddress, id, BigInt(activityAt), 2n]);
+    expect(queued(await relay(recorded))).to.equal(null);
+    await expect(proxy.deliver(stranger.address, vault.target, payload)).to.be.revertedWithCustomError(vault, 'CallbackNotAuthorized');
+    await expect(deliver(payload)).to.emit(vault, 'VaultTimerSynced').withArgs(id, 60, 30, activityAt, 2, false);
+    await expect(deliver(payload)).not.to.emit(vault, 'VaultTimerSynced');
+    expect((await watcher.monitoredVaults(id)).lastActiveAt).to.equal(BigInt(activityAt));
+    expect((await vault.getVaultSummary(id)).lastActiveAt).to.equal(BigInt(activityAt));
   });
 
   it('relays valid requests without prior monitoring, deduplicates logs, and allows retry', async function () {

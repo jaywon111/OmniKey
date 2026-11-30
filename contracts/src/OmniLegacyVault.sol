@@ -63,7 +63,9 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
     mapping(uint256 => uint64) public settlementRequestedAt;
     mapping(uint256 => uint64) public timerVersion;
     mapping(uint256 => uint256) public ticketToVault;
+    mapping(uint256 => uint64) private _pendingOwnerActivityAt;
 
+    event OwnerActivityRecorded(uint256 indexed vaultId, uint64 activityAt, uint64 timerVersion);
     // Complete Base-side clock; Reactive logs do not include the origin timestamp.
     event VaultTimerSynced(
         uint256 indexed vaultId,
@@ -239,7 +241,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         }
         if (encryptedNote_.length > MAX_NOTE_BYTES) revert NoteTooLarge();
 
-        uint256 newDeadline = uint256(v.lastActiveAt) + uint256(intervalSeconds_) + uint256(graceSeconds_);
+        uint256 newDeadline = uint256(_lastActivityAt(vaultId, v)) + uint256(intervalSeconds_) + uint256(graceSeconds_);
         if (block.timestamp >= newDeadline) {
             revert DeadlineNotReached();
         }
@@ -255,7 +257,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         v.encryptedNote = encryptedNote_;
         v.sweepAllApproved = sweepAllApproved_;
         emit VaultUpdated(vaultId, intervalSeconds_, graceSeconds_, v.passphraseHash, sweepAllApproved_);
-        _restartTimer(vaultId, v);
+        _recordOwnerActivity(vaultId, v);
     }
 
     function depositAssets(uint256 vaultId, address[] calldata tokens_, uint256[] calldata amounts_)
@@ -287,12 +289,14 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         }
 
         emit AssetsDeposited(vaultId, msg.sender, msg.value, tokens_.length);
+        if (msg.sender == v.owner) _recordOwnerActivity(vaultId, v);
     }
 
     function ping(uint256 vaultId) external nonReentrant onlyVaultOwner(vaultId) {
         VaultConfig storage v = _vaults[vaultId];
         if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
         uint64 nowTs = uint64(block.timestamp);
+        delete _pendingOwnerActivityAt[vaultId];
         v.lastActiveAt = nowTs;
         emit HeartbeatPinged(vaultId, msg.sender, nowTs);
         _restartTimer(vaultId, v);
@@ -309,7 +313,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         VaultConfig storage v = _vaults[vaultId];
         if (!v.exists) revert VaultNotFound();
         if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
-        if (block.timestamp < _releaseAt(v)) revert DeadlineNotReached();
+        if (block.timestamp < _releaseAt(vaultId, v)) revert DeadlineNotReached();
 
         if (settlementRequested[vaultId]) {
             uint256 nextRetry = uint256(settlementRequestedAt[vaultId]) + SETTLEMENT_RETRY_SECONDS;
@@ -321,6 +325,22 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         emit SettlementRequested(vaultId, msg.sender, requestedAt, timerVersion[vaultId]);
     }
 
+    /// @notice Finalize the owner activity previously recorded on Base, using the origin time, not delivery time.
+    function onSyncOwnerActivity(address rnkSender, uint256 vaultId, uint64 activityAt, uint64 expectedTimerVersion)
+        external
+        onlyServiceProvider
+        onlyAuthenticatedReactiveCallback(rnkSender)
+    {
+        VaultConfig storage v = _vaults[vaultId];
+        if (!v.exists || v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed ||
+            timerVersion[vaultId] != expectedTimerVersion || activityAt == 0 ||
+            _pendingOwnerActivityAt[vaultId] != activityAt) return;
+
+        v.lastActiveAt = activityAt;
+        delete _pendingOwnerActivityAt[vaultId];
+        _emitTimer(vaultId, v);
+    }
+
     function onFlagWarning80(address rnkSender, uint256 vaultId, uint64 expectedTimerVersion)
         external
         onlyServiceProvider
@@ -328,10 +348,11 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
     {
         VaultConfig storage v = _vaults[vaultId];
         if (!v.exists || v.status != VaultStatus.Active || timerVersion[vaultId] != expectedTimerVersion) return;
-        uint256 elapsed = block.timestamp - v.lastActiveAt;
-        if (elapsed * 100 >= uint256(v.intervalSeconds) * 80 && block.timestamp < _releaseAt(v)) {
+        uint64 lastActivityAt = _lastActivityAt(vaultId, v);
+        uint256 elapsed = block.timestamp - lastActivityAt;
+        if (elapsed * 100 >= uint256(v.intervalSeconds) * 80 && block.timestamp < _releaseAt(vaultId, v)) {
             v.status = VaultStatus.Warning80;
-            emit TimerWarning80(vaultId, v.lastActiveAt, uint64(block.timestamp));
+            emit TimerWarning80(vaultId, lastActivityAt, uint64(block.timestamp));
         }
     }
 
@@ -346,7 +367,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         if (v.status == VaultStatus.Distributed || v.status == VaultStatus.Closed) revert VaultInactive();
         if (timerVersion[vaultId] != expectedTimerVersion) revert StaleTimerVersion();
         if (!settlementRequested[vaultId]) revert SettlementNotRequested();
-        if (block.timestamp < _releaseAt(v)) revert DeadlineNotReached();
+        if (block.timestamp < _releaseAt(vaultId, v)) revert DeadlineNotReached();
 
         v.status = VaultStatus.Unlockable;
         emit VaultUnlocked(vaultId, rnkSender, uint64(block.timestamp));
@@ -430,8 +451,21 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
         emit VaultClosed(vaultId, msg.sender, refundEth);
     }
 
-    function _releaseAt(VaultConfig storage v) private view returns (uint256) {
-        return uint256(v.lastActiveAt) + v.intervalSeconds + v.graceSeconds;
+    function _lastActivityAt(uint256 vaultId, VaultConfig storage v) private view returns (uint64) {
+        uint64 pending = _pendingOwnerActivityAt[vaultId];
+        return pending != 0 ? pending : v.lastActiveAt;
+    }
+
+    function _releaseAt(uint256 vaultId, VaultConfig storage v) private view returns (uint256) {
+        return uint256(_lastActivityAt(vaultId, v)) + v.intervalSeconds + v.graceSeconds;
+    }
+
+    function _recordOwnerActivity(uint256 vaultId, VaultConfig storage v) private {
+        // Protect the new deadline immediately, even if the callback is delayed.
+        uint64 activityAt = uint64(block.timestamp);
+        _pendingOwnerActivityAt[vaultId] = activityAt;
+        _restartTimer(vaultId, v);
+        emit OwnerActivityRecorded(vaultId, activityAt, timerVersion[vaultId]);
     }
 
     function _clearSettlement(uint256 vaultId) private {
@@ -448,7 +482,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
 
     function _emitTimer(uint256 vaultId, VaultConfig storage v) private {
         emit VaultTimerSynced(
-            vaultId, v.intervalSeconds, v.graceSeconds, v.lastActiveAt, timerVersion[vaultId],
+            vaultId, v.intervalSeconds, v.graceSeconds, _lastActivityAt(vaultId, v), timerVersion[vaultId],
             v.status == VaultStatus.Warning80
         );
     }
@@ -479,7 +513,7 @@ contract OmniLegacyVault is ERC721, IPayer, ReentrancyGuard {
             v.owner,
             v.intervalSeconds,
             v.graceSeconds,
-            v.lastActiveAt,
+            _lastActivityAt(vaultId, v),
             v.sweepAllApproved,
             v.status,
             vaultEthBalance[vaultId][v.owner],
