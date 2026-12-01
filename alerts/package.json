@@ -1,0 +1,14 @@
+{
+  "name": "omnikey-liveness-alerts",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "once": "node watcher.mjs --once",
+    "loop": "node watcher.mjs",
+    "test-alert": "node watcher.mjs --test",
+    "sync-tg": "node watcher.mjs --sync-tg"
+  },
+  "dependencies": {
+    "resend": "^4.0.0"
+  }
+}

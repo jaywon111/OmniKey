@@ -1040,3 +1040,222 @@ footer .footer-line,
     backdrop-filter: blur(10px) saturate(125%);
   }
 }
+
+/* 80% Check-In Reminders panel */
+.ok-alert-panel {
+  margin-top: 20px;
+  padding: 20px;
+  border-radius: 16px;
+}
+
+.ok-alert-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.ok-eyebrow {
+  display: inline-block;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.ok-alert-head h3 {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.ok-alert-pill {
+  font-size: 0.78rem;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+  white-space: nowrap;
+}
+
+.ok-alert-copy {
+  margin: 10px 0 16px;
+  font-size: 0.88rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ok-alert-form {
+  display: grid;
+  gap: 12px;
+}
+
+.ok-field {
+  display: grid;
+  gap: 6px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.ok-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(8, 12, 22, 0.65);
+  color: var(--ink);
+  font-size: 0.9rem;
+}
+
+.ok-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.ok-btn-primary,
+.ok-btn-ghost {
+  padding: 9px 14px;
+  border-radius: 10px;
+  font-size: 0.86rem;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ok-btn-primary {
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(214, 228, 255, 0.16);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.ok-btn-ghost {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: var(--ink);
+}
+
+.ok-alert-status {
+  margin: 10px 0 0;
+  font-size: 0.84rem;
+}
+
+.ok-alert-details {
+  margin-top: 14px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.ok-alert-code {
+  margin-top: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(6, 9, 16, 0.78);
+  overflow-x: auto;
+  font-size: 0.78rem;
+  color: var(--ink);
+}
+
+/* Clean Telegram connect box & Dusk Vault Pass */
+.ok-alert-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.ok-pass {
+  margin-top: 20px;
+  padding: 22px;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 88% 12%, rgba(224, 154, 164, 0.18), transparent 48%),
+    radial-gradient(circle at 14% 92%, rgba(92, 134, 214, 0.18), transparent 52%),
+    rgba(12, 18, 32, 0.62);
+  border: 1px solid rgba(226, 236, 255, 0.2);
+}
+
+.ok-pass__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ok-pass__badge {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(166, 227, 197, 0.35);
+  color: #a6e3c5;
+  background: rgba(166, 227, 197, 0.08);
+}
+
+.ok-pass__hero {
+  margin: 14px 0 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ok-pass__id {
+  font-size: 1.65rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.ok-pass__net {
+  font-size: 0.86rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+.ok-pass__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 18px;
+}
+
+.ok-pass__stats dt {
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.ok-pass__stats dd {
+  margin: 4px 0 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ok-pass__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.ok-pass__url {
+  font-size: 0.8rem;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}

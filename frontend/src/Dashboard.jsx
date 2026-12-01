@@ -1,3 +1,5 @@
+import AlertReminders from "./AlertReminders.jsx";
+import VaultSharePass from "./VaultSharePass.jsx";
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { getAddress, ZeroHash } from 'ethers';
 import { CHAINS, LEGACY_DEPLOYMENT, deploymentFor } from './config';
@@ -457,6 +459,8 @@ export default function App() {
       {route.view === 'beneficiary' && <BeneficiaryView id={route.id} watcher={watcher} person={route.person} ticket={route.ticket} tickets={receiptTickets[`${contractAddress}/${route.id}`] || []} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSelect={person => navigate('beneficiary', { person, scroll: false })} account={account} runTx={runTx} busy={locked} unsupportedLink={unsupportedLink}/>}
       <WalletActivity entries={recentTxs} resolving={resolvingTx || (busy ? 'busy' : '')} onResolve={handleResolveRecentTx}
         onOpen={entry => navigate('vault', { id: entry.vaultId, contractAddress: entry.vaultAddress || CHAINS.baseSepolia.vaultAddress })}/>
+      <AlertReminders vaultId={route.id || "1"} intervalSeconds={vault?.checkInInterval || 2592000} graceSeconds={vault?.gracePeriod || 604800} lastCheckInUnix={vault?.lastCheckIn || 0} />
+      <VaultSharePass vaultId={route.id || "1"} intervalSeconds={vault?.checkInInterval || 2592000} graceSeconds={vault?.gracePeriod || 604800} />
     </main>
 
     <footer className="shell footer">
