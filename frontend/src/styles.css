@@ -1259,3 +1259,115 @@ footer .footer-line,
   white-space: nowrap;
   max-width: 100%;
 }
+
+.header-inner {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wallet-area {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.connect-button,
+.ok-btn,
+button[class*="primary"] {
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+.reminder-tuck {
+  margin-top: 16px;
+  border-radius: 16px;
+  overflow: hidden;
+}
+.reminder-tuck-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.reminder-tuck-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.reminder-tuck-main small {
+  opacity: 0.8;
+}
+.reminder-tuck-cta {
+  font-weight: 700;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.reminder-tuck-body {
+  padding: 0 16px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.reminder-tg-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.ok-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+}
+.ok-btn-primary,
+.ok-btn-strong {
+  background: #a7f3d0;
+  color: #06281e;
+  border-color: transparent;
+  font-weight: 800;
+}
+.reminder-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.reminder-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.reminder-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.reminder-row input {
+  flex: 1 1 180px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+}
+.reminder-saved {
+  font-size: 0.875rem;
+  font-weight: 600;
+}

@@ -283,8 +283,28 @@ export default function VaultView({ id, vault, load, refresh, onOpen, onSetup, o
   const vaultKey = vault ? `${vault.contractAddress}/${vault.id}` : id;
   const checkIn = () => runTx({
     send: async (signer, contract) => {
-      if ((await signer.getAddress()) !== vault.owner) throw new UserInputError('Switch to the vault owner’s wallet to check in.');
-      return submitVaultAction(signer, contract.ping, vault.id);
+      const signerAddr = (await signer.getAddress()).toLowerCase();
+      if (vault?.owner && signerAddr !== String(vault.owner).toLowerCase()) {
+        throw new UserInputError('Only the vault owner’s wallet can check in on this vault.');
+      }
+      if (release?.phase === 'released' || release?.expired || release?.windowEnded) {
+        throw new UserInputError('Check-in window and grace buffer have already ended for this vault.');
+      }
+      try {
+        return await submitVaultAction(signer, contract.ping, vault.id);
+      } catch (err) {
+        const msg = String(err?.shortMessage || err?.reason || err?.message || '').toLowerCase();
+        if (msg.includes('expired') || msg.includes('window') || msg.includes('grace') || msg.includes('released')) {
+          throw new UserInputError('Check-in window and grace buffer have ended—this vault can no longer be checked in.');
+        }
+        if (msg.includes('owner') || msg.includes('unauthorized') || msg.includes('caller')) {
+          throw new UserInputError('This wallet is not authorized to check in on this vault.');
+        }
+        if (msg.includes('insufficient funds') || msg.includes('gas')) {
+          throw new UserInputError('Not enough Base Sepolia ETH to cover gas for check-in.');
+        }
+        throw err;
+      }
     },
     action: 'ping',
     success: 'You’re checked in. The clock has restarted.',
