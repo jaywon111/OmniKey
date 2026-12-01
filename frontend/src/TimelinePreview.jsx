@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
 import { durationText, ethText, horizon, machineTime, payouts, percent, phaseAt } from './model';
 import { Button, Disclosure, Icon, Time } from './ui';
-import ClockDial from './ClockDial';
+import ClockFace from './ClockFace';
 import { CHAINS } from './config';
 
 function timelineMoments(timingOnly) {
@@ -28,13 +28,15 @@ function TimelineScrub({ interval, grace, start, observedAt, timingOnly, feature
   const moments = timelineMoments(timingOnly);
   const moment = moments.find(stage => stage.key === phase);
   return <>
-    {featured && <ClockDial elapsed={elapsed} interval={interval} grace={grace} warningAt={times.warning - start} phase={phase}/>}
+    {featured && <ClockFace phase={phase} interval={interval} grace={grace} progress={elapsed / span}
+      seconds={phase === 'eligible' ? null : Math.max(0, (phase === 'grace' ? times.eligible : times.grace) - timestamp)}
+      caption={phase === 'eligible' ? 'End of this example schedule' : phase === 'grace' ? 'Left in the grace buffer' : 'Until check-in is due'}/>}
     <div className="timeline-scrubber">
       <div className="scrub-reading">
         <label htmlFor={id}>Time since check-in</label>
         <span>+{durationText(elapsed, 4)}</span>
       </div>
-      <div className="scrub-track" style={{ '--scrub-progress': `${100 * elapsed / span}%` }}>
+      <div className="scrub-track" style={/** @type {React.CSSProperties} */ ({ '--scrub-progress': `${100 * elapsed / span}%` })}>
         <div className="scrub-ticks" aria-hidden="true">{moments.filter(({ key }) => grace || key !== 'grace').map(({ key }) => <i key={key} style={{ left: `${100 * (times[key] - start) / span}%` }}/>)}</div>
         <input type="range" id={id} min={0} max={span} step={1} value={elapsed} onChange={event => setPicked(Number(event.target.value))} aria-valuetext={`${moment.label}, ${durationText(elapsed, 4)} after check-in, ${machineTime(timestamp)}`}/>
       </div>
@@ -81,8 +83,8 @@ export default function TimelinePreview({ interval, grace, start, observedAt = n
   }[source];
   return <section className={`timeline-preview${featured ? ' timeline-preview--featured' : ''}`} aria-labelledby={id}>
     <div className="timeline-heading section-heading">
-      <div><h2 id={id}>Timeline preview</h2><p>{description}</p></div>
-      <span className="timeline-label"><Icon name="timer" size={16}/> Preview only</span>
+      <div><h2 id={id}>{source === 'example' ? 'Try the check-in clock' : 'Timeline preview'}</h2><p>{description}</p></div>
+      <span className="timeline-label"><Icon name="timer" size={16}/> {source === 'example' ? 'Example' : 'Preview only'}</span>
     </div>
     {interval === undefined ? <p className="microcopy">Enter a valid check-in interval and grace buffer to see the timeline.</p>
       : <TimelineScrub key={`${start}/${interval}/${grace}/${timingOnly}`} {...{ interval, grace, start, timingOnly, featured }}

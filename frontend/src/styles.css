@@ -42,6 +42,8 @@ button:disabled { cursor: not-allowed; }
 a { color: var(--signal); text-underline-offset: .2em; }
 a:hover { color: var(--signal-hover); }
 svg { display: inline-block; flex: none; vertical-align: middle; }
+/* Decorative artwork is never a hit target. Interactive ancestors remain fully usable. */
+[aria-hidden='true'], [aria-hidden='true'] *, .quick-test .switch::after { pointer-events: none; }
 :focus-visible { outline: 2px solid var(--signal); outline-offset: 3px; }
 ::selection { color: var(--signal-ink); background: var(--signal); }
 [hidden] { display: none !important; }
@@ -82,7 +84,7 @@ svg { display: inline-block; flex: none; vertical-align: middle; }
 }
 .site-nav a:is(:hover, [aria-current='page']) { color: var(--ink); }
 .site-nav a[aria-current='page'] { font-weight: 700; }
-.site-nav a[aria-current='page']::after { content: ''; position: absolute; inset: auto 14% -1px; height: 2px; background: var(--signal); }
+.site-nav a[aria-current='page'] .nav-indicator { background: var(--signal); }
 .site-nav a:focus-visible { outline-offset: -4px; }
 .wallet-area { min-width: 0; justify-self: end; }
 .wallet-connected { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: .85rem; font-weight: 650; }
@@ -121,6 +123,7 @@ svg { display: inline-block; flex: none; vertical-align: middle; }
 .button--danger-outline { border-color: var(--line-control); color: var(--error); }
 .button--danger-outline:hover:not(:disabled) { border-color: var(--error); }
 .button:disabled { opacity: .56; }
+.button[aria-busy='true']:disabled { opacity: .85; cursor: progress; }
 .text-link { justify-content: flex-start; padding-inline: 0; text-align: start; }
 .text-link.button--quiet:hover:not(:disabled) { background: transparent; text-decoration: underline; text-underline-offset: .22em; }
 .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -195,17 +198,8 @@ input[type='range']:disabled { cursor: not-allowed; }
 .page-description { color: var(--muted); }
 .minor-label, .timeline-label { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--dim); font-size: .8125rem; font-weight: 700; }
 .page-action { flex: none; }
-.tx-message {
-  position: fixed;
-  z-index: 4;
-  inset: auto var(--gutter) max(12px, env(safe-area-inset-bottom));
-  width: fit-content;
-  max-width: min(39rem, 100% - var(--gutter) * 2);
-  max-height: 48vh;
-  overflow: auto;
-  margin: 0 auto;
-  box-shadow: 0 5px 18px #0005;
-}
+/* In-flow receipts never cover fields or actions in a narrow wallet browser. */
+.tx-message { width: 100%; margin: 0 0 24px; padding: 14px 16px; }
 .tx-message:not(.message--error) { border-color: var(--line-control); }
 .section-heading, .timeline-heading { display: flex; align-items: start; justify-content: space-between; flex-wrap: wrap; gap: 7px 16px; min-width: 0; }
 .section-heading > div, .timeline-heading > div { min-width: 0; }
@@ -579,10 +573,470 @@ div.note-settings { display: grid; gap: 14px; }
 
 @media (forced-colors: active) {
   :focus-visible, .recovery-option:has(:focus-visible) { outline-color: Highlight; }
-  .site-nav a[aria-current='page']::after { background: Highlight; forced-color-adjust: none; }
+  .site-nav a[aria-current='page'] .nav-indicator { background: Highlight; forced-color-adjust: none; }
   .milestones button[aria-pressed='true'] { border-block-start-color: Highlight; }
   .recovery-option:has(:checked) { outline: 1px solid Highlight; outline-offset: -1px; }
   .recovery-option:has(:checked):has(:focus-visible) { outline-width: 2px; outline-offset: -2px; }
   .quick-test .switch, .scrub-track input { appearance: auto; }
   .quick-test .switch::after, .scrub-ticks { display: none; }
+}
+
+/* OmniKey dusk backdrop & dark glassmorphism */
+.ok-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: #090c14;
+}
+
+.ok-backdrop__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  opacity: 0.28;
+  filter: saturate(0.85) contrast(1.06) brightness(0.68);
+  transform: scale(1.02);
+}
+
+.ok-backdrop__scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 50% 12%, rgba(28, 36, 58, 0.35), rgba(8, 11, 18, 0.88) 72%),
+    linear-gradient(180deg, rgba(8, 11, 18, 0.68) 0%, rgba(8, 11, 18, 0.86) 100%);
+}
+
+.ok-shell {
+  position: relative;
+  z-index: 1;
+}
+
+.ok-glass {
+  background: rgba(14, 19, 30, 0.68);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.38);
+}
+
+@media (max-width: 768px) {
+  .ok-glass {
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    background: rgba(13, 18, 28, 0.78);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ok-backdrop__img {
+    transform: none;
+  }
+}
+
+/* Apply refined dark glassmorphism to primary cards/panels */
+.plan-summary,
+.opened-note,
+.card-face,
+.lookup,
+.share-card {
+  background: rgba(14, 19, 30, 0.72);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+@media (max-width: 768px) {
+  .plan-summary,
+  .opened-note,
+  .card-face,
+  .lookup,
+  .share-card {
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    background: rgba(13, 18, 28, 0.82);
+  }
+}
+
+/* Render /vault-bg.jpg behind app chrome with a dark scrim so contrast stays high */
+body {
+  position: relative;
+  background-color: #090c14;
+  background-image:
+    radial-gradient(circle at 50% 10%, rgba(28, 36, 58, 0.34), rgba(8, 11, 18, 0.88) 70%),
+    linear-gradient(180deg, rgba(8, 11, 18, 0.72) 0%, rgba(8, 11, 18, 0.90) 100%),
+    url('/vault-bg.jpg');
+  background-size: cover, cover, cover;
+  background-position: center, center, center;
+  background-attachment: fixed, fixed, fixed;
+}
+
+@media (max-width: 768px) {
+  body {
+    background-attachment: scroll, scroll, scroll;
+  }
+}
+
+/* Footer: Technical details + OmniKey brand block */
+.technical-drawer {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: rgba(14, 19, 30, 0.74);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.site-footer,
+footer {
+  margin-top: 14px;
+  padding: 16px 18px;
+  border-radius: var(--radius);
+  background: rgba(12, 16, 26, 0.78);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+/* Claim view: elevate numbered steps into glassmorphic cards */
+.claim-steps ol,
+.claim-steps ul,
+.claim-guide ol,
+.claim-guide ul,
+.step-list {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.claim-steps li,
+.claim-guide li,
+.step-list > li,
+.step-card {
+  padding: 16px 18px;
+  border-radius: var(--radius);
+  background: rgba(15, 21, 34, 0.72);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.32);
+}
+
+@media (max-width: 768px) {
+  .technical-drawer,
+  .site-footer,
+  footer,
+  .claim-steps li,
+  .claim-guide li,
+  .step-list > li,
+  .step-card {
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    background: rgba(13, 18, 28, 0.84);
+  }
+}
+
+/* Ensure backdrop shows through app shell while preserving text contrast */
+.app-shell,
+.main-content {
+  position: relative;
+  background: transparent;
+}
+
+.footer.shell {
+  display: grid;
+  gap: 12px;
+  padding-block: 18px 28px;
+}
+
+.footer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+}
+
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.96rem;
+}
+
+.footer-chains {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+/* Claim view glassmorphic cards */
+[class*="claim"] ol,
+[class*="claim"] ul,
+[class*="step"] ol,
+[class*="step"] ul {
+  display: grid;
+  gap: 12px;
+  padding-left: 0;
+  list-style: none;
+}
+
+[class*="claim"] ol > li,
+[class*="claim"] ul > li,
+[class*="step"] ol > li,
+[class*="step"] ul > li {
+  padding: 15px 17px;
+  border-radius: var(--radius);
+  background: rgba(15, 21, 34, 0.72);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28);
+}
+
+@media (max-width: 768px) {
+  [class*="claim"] ol > li,
+  [class*="claim"] ul > li,
+  [class*="step"] ol > li,
+  [class*="step"] ul > li {
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    background: rgba(13, 18, 28, 0.84);
+  }
+}
+
+/* Boost dusk coastal halftone visibility on mobile & desktop while keeping text sharp */
+.ok-backdrop {
+  z-index: 0;
+  background-color: #0b0f19;
+}
+
+.ok-backdrop__img {
+  opacity: 0.52;
+  filter: saturate(1.05) contrast(1.08) brightness(0.82);
+}
+
+.ok-backdrop__scrim {
+  background:
+    radial-gradient(circle at 50% 14%, rgba(36, 46, 74, 0.22), rgba(8, 11, 18, 0.76) 76%),
+    linear-gradient(180deg, rgba(8, 11, 18, 0.52) 0%, rgba(8, 11, 18, 0.78) 100%);
+}
+
+body {
+  background-image: none;
+}
+
+/* Fix footer wrapping so "Base Sepolia vault · Reactive Lasna watcher" stays neat */
+.footer-chains {
+  gap: 6px;
+  line-height: 1.35;
+}
+
+/* True frosted dark glassmorphism with top specular rim */
+.plan-summary,
+.opened-note,
+.card-face,
+.lookup,
+.share-card,
+.technical-drawer,
+.footer-line {
+  background: rgba(14, 20, 34, 0.56) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(125%) !important;
+  backdrop-filter: blur(14px) saturate(125%) !important;
+  border: 1px solid rgba(214, 226, 255, 0.16) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 14px 34px rgba(0, 0, 0, 0.36) !important;
+}
+
+/* Give the clock / instrument card a translucent glass tint too */
+.timeline-preview,
+.instrument-card,
+[class*="timeline"] > section,
+[class*="clock-card"] {
+  background: rgba(15, 25, 34, 0.58) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(125%) !important;
+  backdrop-filter: blur(14px) saturate(125%) !important;
+  border: 1px solid rgba(214, 226, 255, 0.16) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 14px 34px rgba(0, 0, 0, 0.36) !important;
+}
+
+@media (max-width: 768px) {
+  .plan-summary,
+  .opened-note,
+  .card-face,
+  .lookup,
+  .share-card,
+  .technical-drawer,
+  .footer-line,
+  .timeline-preview,
+  .instrument-card {
+    background: rgba(13, 19, 32, 0.68) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(120%) !important;
+    backdrop-filter: blur(10px) saturate(120%) !important;
+  }
+}
+
+/* Awwwards-level editorial hierarchy: unbox static copy, keep glass on key instruments */
+.ok-backdrop__img {
+  opacity: 0.46;
+  filter: saturate(1.12) contrast(1.08) brightness(0.78);
+}
+
+.ok-backdrop__scrim {
+  background:
+    radial-gradient(ellipse 85% 45% at 72% 14%, rgba(214, 146, 156, 0.14), transparent 65%),
+    radial-gradient(ellipse 75% 55% at 22% 28%, rgba(72, 104, 168, 0.18), transparent 70%),
+    linear-gradient(180deg, rgba(8, 11, 19, 0.56) 0%, rgba(7, 10, 17, 0.86) 100%);
+}
+
+/* Remove heavy boxes from static lists & footer rows */
+.footer.shell {
+  margin-top: 36px;
+  padding-top: 20px;
+  padding-bottom: 32px;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  display: grid;
+  gap: 14px;
+}
+
+.technical-drawer,
+.footer-line {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding-inline: 0 !important;
+}
+
+.footer-line {
+  padding-top: 12px !important;
+  border-top: 1px solid rgba(255, 255, 255, 0.07) !important;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+/* Unbox list items in Claim/steps and use clean hairline dividers instead */
+[class*="claim"] ol > li,
+[class*="claim"] ul > li,
+[class*="step"] ol > li,
+[class*="step"] ul > li {
+  background: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+  border-radius: 0 !important;
+  padding: 16px 2px !important;
+}
+
+/* Reserve frosted glass for primary interactive cards/instruments */
+.lookup,
+.plan-summary,
+.card-face,
+.share-card {
+  background: rgba(15, 21, 36, 0.54) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(130%) !important;
+  backdrop-filter: blur(16px) saturate(130%) !important;
+  border: 1px solid rgba(226, 234, 255, 0.14) !important;
+  border-radius: 16px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 20px 44px rgba(0, 0, 0, 0.34) !important;
+}
+
+@media (max-width: 768px) {
+  .lookup,
+  .plan-summary,
+  .card-face,
+  .share-card {
+    background: rgba(13, 19, 32, 0.68) !important;
+    -webkit-backdrop-filter: blur(10px) saturate(120%) !important;
+    backdrop-filter: blur(10px) saturate(120%) !important;
+  }
+}
+
+/* Awwwards-level dusk glass & unboxed editorial polish */
+.ok-backdrop__img {
+  opacity: 0.56;
+  filter: saturate(1.18) contrast(1.08) brightness(0.84);
+}
+
+.ok-backdrop__scrim {
+  background:
+    radial-gradient(ellipse 90% 48% at 75% 15%, rgba(224, 154, 164, 0.16), transparent 65%),
+    radial-gradient(ellipse 80% 55% at 20% 25%, rgba(76, 112, 184, 0.20), transparent 72%),
+    linear-gradient(180deg, rgba(8, 11, 19, 0.48) 0%, rgba(7, 10, 17, 0.82) 100%);
+}
+
+/* Unbox footer elements so they read cleanly on the dusk canvas */
+footer.shell.footer,
+.footer.shell {
+  background: transparent;
+  border-top: 1px solid rgba(255, 255, 255, 0.10);
+  margin-top: 32px;
+  padding-top: 18px;
+  padding-bottom: 28px;
+}
+
+footer .technical-drawer,
+footer .footer-line,
+.footer-line {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.footer-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Frosted glass on interactive cards */
+.lookup,
+.plan-summary,
+.card-face,
+.share-card {
+  background: rgba(16, 23, 38, 0.50);
+  -webkit-backdrop-filter: blur(16px) saturate(135%);
+  backdrop-filter: blur(16px) saturate(135%);
+  border: 1px solid rgba(226, 236, 255, 0.18);
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 18px 40px rgba(0, 0, 0, 0.35);
+}
+
+@media (max-width: 768px) {
+  .lookup,
+  .plan-summary,
+  .card-face,
+  .share-card {
+    background: rgba(14, 20, 34, 0.62);
+    -webkit-backdrop-filter: blur(10px) saturate(125%);
+    backdrop-filter: blur(10px) saturate(125%);
+  }
 }

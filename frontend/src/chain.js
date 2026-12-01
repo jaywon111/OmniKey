@@ -2,7 +2,7 @@ import {
   BrowserProvider, Contract, FetchRequest, Interface, JsonRpcProvider, JsonRpcSigner,
   MaxUint256, Network, ZeroAddress, ZeroHash, getAddress, getNumber, getUint, isHexString, solidityPackedKeccak256, toQuantity, zeroPadValue,
 } from "ethers";
-import { CHAINS, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor } from "./config.js";
+import { CHAINS, LEGACY_DEPLOYMENT, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor } from "./config.js";
 import { vaultPassphraseHash } from "./passphrase.js";
 
 const BASE = CHAINS.baseSepolia;
@@ -214,16 +214,17 @@ export async function readVault(id, vaultAddress) {
       })(),
     ]);
 
-    let retryAt = 0;
+    let retryAt = 0, requestedAt = 0;
     if (releaseVersion === 1 && settlementRequested) {
-      const [requestedAt, retrySeconds] = await Promise.all([
+      const [timestamp, retrySeconds] = await Promise.all([
         vault.settlementRequestedAt(id, { blockTag }),
         vault.SETTLEMENT_RETRY_SECONDS({ blockTag }),
       ]);
-      retryAt = getNumber(requestedAt + retrySeconds);
+      requestedAt = getNumber(timestamp);
+      retryAt = getNumber(timestamp + retrySeconds);
     }
     return {
-      id, contractAddress, releaseVersion, retryAt, owner: summary.owner,
+      id, contractAddress, releaseVersion, retryAt, ...(releaseVersion === 1 ? { requestedAt } : {}), owner: summary.owner,
       intervalSeconds: getNumber(summary.intervalSeconds), graceSeconds: getNumber(summary.graceSeconds),
       lastActiveAt: getNumber(summary.lastActiveAt), sweepAllApproved: summary.sweepAllApproved,
       status: getNumber(summary.status), ethEscrowed: summary.ethEscrowed, settlementRequested, blockTime,
@@ -299,7 +300,8 @@ export async function readWatcher(id, vaultAddress) {
     const { intervalSeconds, graceSeconds, lastActiveAt, settled, active } = row;
     const monitored = { intervalSeconds, graceSeconds, lastActiveAt, settled, active,
       ...(releaseVersion === 1
-        ? { timerVersion: row.timerVersion, warningDispatched: row.warningDispatched, closed: row.closed }
+        ? { timerVersion: row.timerVersion, warningDispatched: row.warningDispatched, closed: row.closed,
+          lastRequestAt: row.lastRequestAt, lastRequestVersion: row.lastRequestVersion }
         : { warning80Emitted: row.warning80Emitted }),
     };
     const matchesDeployment = originChainId === BigInt(baseSepolia.chainId) &&
@@ -357,7 +359,7 @@ export async function listOwnerVaults(ownerAddress, vaultAddress = BASE.vaultAdd
     const saved = JSON.parse(globalThis.localStorage?.getItem("omnikey.recentTxs.v1") || "[]");
     for (const item of Array.isArray(saved) ? saved : []) {
       const id = String(item?.vaultId ?? "");
-      const savedAddress = item?.vaultAddress ?? BASE.vaultAddress;
+      const savedAddress = item?.vaultAddress ?? LEGACY_DEPLOYMENT.baseSepolia.vaultAddress;
       if (typeof savedAddress === "string" && savedAddress.toLowerCase() === expected && /^\d{1,78}$/.test(id)) {
         const number = BigInt(id);
         if (number > 0n && number <= MaxUint256) candidateIds.add(number);

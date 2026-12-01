@@ -7,6 +7,7 @@ import { vaultReleaseState } from './release.js';
 import { Button, FactList, Icon, InlineMessage, PageHeader, PassphraseField, SectionHeader, Time, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
 import { ReleaseControl, VaultReadState } from './Vault';
+import ReleaseRoute from './ReleaseRoute';
 
 function TicketStatus({ vault, person, initialTicket, onVerified, revision }) {
   const label = useId();
@@ -159,20 +160,21 @@ function ClaimProgress({ vault, release, runTx, locked, refresh, refreshing }) {
     distributed: ['Funds released', 'Base recorded a distribution to the listed wallets. There’s no separate claim to submit.'],
     closed: ['Vault closed', 'The owner closed the vault. No release can be requested.'],
     unavailable: ['Automated release unavailable', 'The owner can close this vault to withdraw remaining deposits.'],
+    triggered: ['Settlement started', 'The vault has started release. Wait for Base to confirm the payout.'],
     pending: ['Release pending'],
     eligible: ['Release can be requested'],
     grace: ['Grace buffer is open'],
-    waiting: ['Waiting for a check-in'],
+    waiting: [release.warningVisible ? '80% check-in warning' : 'Check-in window open'],
   }[release.kind];
   return <section className="claim-progress" aria-label="Release status">
     <div className="claim-status-line"><Icon name="wave" size={19}/><h2>{title}</h2></div>
     {description ? <p>{description}</p> : <ReleaseControl vault={vault} release={release} runTx={runTx} locked={locked} refresh={refresh} primary/>}
-    <FactList items={[[ 'Last check-in', <Time seconds={vault.lastActiveAt} local/> ]]}/>
+    <FactList items={[[ vault.releaseVersion === 1 ? 'Last owner activity' : 'Last check-in', <Time seconds={vault.lastActiveAt} local/> ]]}/>
     <Button variant="quiet" className="text-link" icon="refresh" onClick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh status'}</Button>
   </section>;
 }
 
-function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, runTx, busy, stale, refresh, refreshing }) {
+function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, runTx, busy, stale, refresh, refreshing, watcher }) {
   const [verified, setVerified] = useState('');
   const [ticketRevision, setTicketRevision] = useState(0);
   const refreshClaim = () => {
@@ -193,6 +195,7 @@ function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, 
       </div>
       <TicketStatus vault={vault} person={person} initialTicket={suggestedTicket} onVerified={setVerified} revision={ticketRevision}/>
       <Recovery key={vault.encryptedNote} vault={vault}/>
+      <ReleaseRoute vault={vault} watcher={watcher} stale={stale}/>
     </div>
     <BeneficiaryCard vault={vault} index={index} ticket={verified}/>
   </div>;
@@ -204,7 +207,7 @@ const claimSteps = [
   ['Open a private note', 'If the owner left one, use the passphrase or recovery shares they sent you.'],
 ];
 
-export default function BeneficiaryView({ id, person, ticket, tickets, vault, load, refresh, onOpen, onSelect, account, runTx, busy, unsupportedLink }) {
+export default function BeneficiaryView({ id, person, ticket, tickets, vault, load, refresh, onOpen, onSelect, account, runTx, busy, watcher, unsupportedLink }) {
   const preferred = vault?.beneficiaries.findIndex(row => row.account === account) ?? -1;
   const validPerson = vault?.beneficiaries[person ?? -1] ? person : null;
   const index = validPerson ?? Math.max(preferred, 0);
@@ -224,7 +227,7 @@ export default function BeneficiaryView({ id, person, ticket, tickets, vault, lo
       </section>
     </div> : <>
       {person !== null && validPerson === null && <InlineMessage>The beneficiary in this link is no longer listed at that position. Confirm the current details with the vault owner.</InlineMessage>}
-      <BeneficiaryDetails key={`${vault.contractAddress}/${id}/${index}/${vault.beneficiaries[index]?.account}`} vault={vault} index={index} ticket={validPerson === null && person !== null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error'} refresh={refresh} refreshing={load.kind === 'refreshing'}/>
+      <BeneficiaryDetails key={`${vault.contractAddress}/${id}/${index}/${vault.beneficiaries[index]?.account}`} vault={vault} watcher={watcher} index={index} ticket={validPerson === null && person !== null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error' || load.kind === 'stale'} refresh={refresh} refreshing={load.kind === 'refreshing'}/>
       <div className="claim-switch"><VaultLookup key={id} onOpen={onOpen} heading="Open another vault" compact/></div>
     </>}
   </>;

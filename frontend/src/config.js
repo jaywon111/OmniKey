@@ -1,4 +1,4 @@
-import deployments from '../../deployments.json' with { type: 'json' };
+import deployments from '../../deployments-v1.json' with { type: 'json' };
 
 const origin = globalThis.window?.location?.origin;
 const withDevProxy = (path, urls) => Object.freeze([
@@ -37,8 +37,14 @@ function manifestDeployment(record, releaseVersion) {
   });
 }
 
-export const CHAINS = manifestDeployment(deployments, deployments.releaseVersion ?? 0);
-export const LEGACY_DEPLOYMENT = deployments.legacy ? manifestDeployment(deployments.legacy, 0) : null;
+export const CHAINS = manifestDeployment(deployments, deployments.releaseVersion);
+
+// Older cards shared a vault number before contract-qualified links existed.
+// Keep that namespace addressable, but never use it for a new plan.
+export const LEGACY_DEPLOYMENT = manifestDeployment({
+  baseSepolia: { chainId: 84532, vaultAddress: '0x0f193B7DAbBF55229742a422f5e9Ab2256cFBF11' },
+  reactiveLasna: { chainId: 5318007, reactiveAddress: '0x862f66156fD14696059A9558d3d8331577DBcF28' },
+}, 0);
 
 // Never forward an arbitrary address from a URL to a wallet or an RPC.
 export function deploymentFor(vaultAddress) {

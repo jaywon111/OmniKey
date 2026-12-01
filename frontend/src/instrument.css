@@ -1,0 +1,59 @@
+/* One measuring instrument for the live clock and the explicitly marked preview. */
+.vault-instrument, .timeline-preview--featured {
+  --face-signal: var(--signal); --face-field: var(--dial-bg); --face-rule: var(--dial-line);
+  min-width: 0; padding: var(--panel-pad); color: var(--ink); background: var(--face-field);
+  border: 1px solid var(--face-rule); border-radius: var(--radius);
+}
+.vault-instrument:is([data-phase='warning'], [data-phase='grace'], [data-phase='eligible']),
+.clock-face:is([data-phase='warning'], [data-phase='grace'], [data-phase='eligible']) { --face-signal: var(--dial-buffer); }
+.vault-instrument:is([data-phase='warning'], [data-phase='grace'], [data-phase='eligible']) { --face-field: #25221c; --face-rule: #534936; }
+.vault-instrument:is([data-phase='pending'], [data-phase='triggered']) { --face-signal: #bed2e5; --face-field: #17232d; --face-rule: #364b5c; }
+.vault-instrument[data-phase='closed'] { --face-signal: var(--muted); --face-field: var(--surface); --face-rule: var(--line-control); }
+.instrument-head, .instrument-foot { display: flex; align-items: baseline; justify-content: space-between; gap: 6px 12px; flex-wrap: wrap; }
+.instrument-head h2 { font: 500 1.25rem/1.25 var(--display); letter-spacing: -.03em; }
+.instrument-state { display: inline-flex; align-items: center; gap: 8px; color: var(--face-signal); font-size: .84rem; font-weight: 650; }
+.instrument-state i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.clock-face { position: relative; isolation: isolate; container-type: inline-size; margin: 14px auto 16px; width: 100%; max-width: 36rem; min-width: 0; color: var(--face-signal, var(--signal)); }
+.clock-engraving { display: block; width: 100%; height: auto; overflow: visible; pointer-events: none; }
+.clock-register, .clock-hairline { stroke: var(--diagram); stroke-opacity: .37; stroke-width: .8; }
+.clock-indices { stroke: var(--diagram); stroke-opacity: .85; stroke-width: 1; }
+.clock-track { stroke: var(--face-rule, var(--dial-line)); stroke-width: 4; }
+.clock-grace { stroke: var(--dial-buffer); stroke-opacity: .7; stroke-width: 3; }
+.clock-trace { stroke: currentColor; stroke-width: 3; }
+.clock-cut { stroke: var(--ink); stroke-width: 1.6; }
+.clock-hand { transform-origin: 240px 166px; stroke: currentColor; stroke-width: 2; fill: currentColor; }
+.clock-beat-rail { stroke: currentColor; stroke-width: 1.5; opacity: .64; }
+.clock-face:is([data-phase='closed'], [data-phase='distributed']) .clock-beat-rail { visibility: hidden; }
+.clock-beat { stroke: currentColor; stroke-width: 2.5; opacity: 0; }
+.clock-text { position: absolute; inset: 49% 0 auto; display: grid; justify-items: center; text-align: center; }
+.clock-digits { display: grid; width: 53%; grid-template-columns: repeat(4,minmax(0,1fr)); align-items: start; }
+.clock-digits > div { position: relative; display: grid; justify-items: center; }
+.clock-separator { position: absolute; inset: 32% auto auto -1px; width: 2px; height: 2px; background: currentColor; box-shadow: 0 5px currentColor; opacity: .6; pointer-events: none; }
+.clock-digits strong { --figure: clamp(1.25rem, 6.8cqi, 2.5rem); color: var(--ink); font: 500 var(--figure)/1.08 var(--mono); line-height: calc(var(--figure) * 1.12); letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.clock-digits strong[data-long='true'] { font-size: clamp(.97rem, 4.65cqi, 1.8rem); }
+.clock-digits small { color: var(--dial-muted); font: 500 .8rem/1.35 var(--body); }
+.clock-outcome { font: 500 clamp(1.4rem, 7.4cqi, 2.85rem)/1.22 var(--display); letter-spacing: -.035em; }
+.clock-caption { margin-top: 8px; color: var(--dial-muted); font-size: .82rem; line-height: 1.35; }
+.instrument-foot { padding-block-start: 12px; border-block-start: 1px solid var(--face-rule); color: var(--muted); font-size: .84rem; }
+.instrument-foot time { color: var(--ink); font: 500 .83rem/1.5 var(--mono); font-variant-numeric: tabular-nums; }
+.instrument-note { margin-top: 6px; max-width: 54ch; color: var(--dial-muted); font-size: .82rem; }
+.clock-placeholder { min-height: 14rem; display: grid; align-content: center; justify-items: start; gap: 8px; padding: var(--panel-pad); background: var(--surface); border-block: 1px solid var(--line); }
+.clock-placeholder svg { color: var(--dim); }
+.clock-placeholder p { max-width: 36ch; color: var(--muted); }
+.clock-placeholder strong { font: 500 1.25rem/1.4 var(--display); }
+@container (max-width: 340px) {
+  .clock-digits { width: 60%; }
+  .clock-caption { margin-top: 4px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .timeline-preview--featured .clock-indices { animation: set-the-scale 400ms var(--ease) both; }
+  @keyframes set-the-scale { from { opacity: .4; } to { opacity: 1; } }
+  .clock-hand { transition: transform 260ms var(--ease); }
+  .vault-instrument { transition: background-color 240ms var(--ease), border-color 240ms var(--ease); }
+  .clock-beat { animation: base-beat 850ms var(--ease) 1; }
+  @keyframes base-beat { 0% { opacity: 0; stroke-dasharray: 0 110; } 35% { opacity: 1; } 80% { opacity: .8; stroke-dasharray: 110 110; } 100% { opacity: 0; stroke-dasharray: 110 110; } }
+}
+@media (forced-colors: active) {
+  .clock-engraving path, .clock-engraving circle { stroke: CanvasText; }
+  .clock-engraving .clock-hand { color: Highlight; }
+}

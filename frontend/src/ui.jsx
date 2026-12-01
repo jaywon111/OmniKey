@@ -40,16 +40,23 @@ export function Mark({ size = 32 }) {
   </svg>;
 }
 
-export function Button({ children, icon, trailing, variant = 'secondary', className = '', type = 'button', ...props }) {
-  return <button type={type} className={`button button--${variant} ${className}`} {...props}>
-    {icon && <Icon name={icon}/>}{children}{trailing && <Icon name={trailing}/>}
+/** The pending label stays on the control that initiated the signed action. */
+export const WalletProgress = React.createContext(/** @type {{action?:string, hash?:string}|null} */ (null));
+
+/** @param {React.ButtonHTMLAttributes<HTMLButtonElement> & {icon?:string, trailing?:string, txAction?:string, variant?:string}} props */
+export function Button({ children, icon, trailing, txAction, variant = 'secondary', className = '', type = 'button', ...props }) {
+  const progress = React.useContext(WalletProgress);
+  const pending = Boolean(txAction && progress?.action === txAction);
+  return <button type={type} className={`button button--${variant} ${className}`} aria-busy={pending || undefined} {...props}>
+    {pending ? <><span className="spinner" aria-hidden="true"/>{progress.hash ? 'Confirming on Base…' : 'Check your wallet…'}</> : <>{icon && <Icon name={icon}/>}{children}{trailing && <Icon name={trailing}/>}</>}
   </button>;
 }
 
+/** @param {{title:string, description?:string, action?:React.ReactNode, children?:React.ReactNode, className?:string, enter?:boolean}} props */
 export function PageHeader({ title, description, action, children, className = '', enter = false }) {
   return <header className={`page-heading ${className}`} data-enter={enter ? '' : undefined}>
     <div className="page-heading-copy">
-      <h1 tabIndex="-1" id="page-title">{title}</h1>
+      <h1 tabIndex={-1} id="page-title">{title}</h1>
       {description && <p className="page-description">{description}</p>}
       {children}
     </div>
@@ -57,6 +64,7 @@ export function PageHeader({ title, description, action, children, className = '
   </header>;
 }
 
+/** @param {{title:string, children?:React.ReactNode, action?:React.ReactNode, step?:string}} props */
 export function SectionHeader({ title, children, action, step }) {
   return <div className="section-heading">
     {step && <span className="section-index" aria-hidden="true">{step}</span>}
@@ -65,6 +73,7 @@ export function SectionHeader({ title, children, action, step }) {
   </div>;
 }
 
+/** @param {{kind?:string, children:React.ReactNode, action?:React.ReactNode, className?:string}} props */
 export function InlineMessage({ kind = 'info', children, action, className = '' }) {
   return <div className={`message message--${kind} ${className}`} role={kind === 'error' ? 'alert' : 'status'}>
     {kind === 'loading' ? <span className="spinner" aria-hidden="true"/> : <Icon name={kind === 'success' ? 'check' : 'info'} size={17}/>}
@@ -72,6 +81,7 @@ export function InlineMessage({ kind = 'info', children, action, className = '' 
   </div>;
 }
 
+/** @param {React.InputHTMLAttributes<HTMLInputElement> & {label:string, note?:React.ReactNode}} props */
 export function PassphraseField({ label, value, onChange, note, ...props }) {
   const id = useId();
   const noteId = `${id}-note`;
@@ -83,6 +93,7 @@ export function PassphraseField({ label, value, onChange, note, ...props }) {
   </div>;
 }
 
+/** @param {React.DetailsHTMLAttributes<HTMLDetailsElement> & {title:string, icon?:string, hint?:string}} props */
 export function Disclosure({ icon, title, hint, children, className = '', ...props }) {
   return <details className={`disclosure ${className}`} {...props}>
     <summary>{icon && <Icon name={icon}/>}<span><strong>{title}</strong>{hint && <small>{hint}</small>}</span><Icon name="chevron" className="disclosure-chevron"/></summary>
@@ -90,6 +101,7 @@ export function Disclosure({ icon, title, hint, children, className = '', ...pro
   </details>;
 }
 
+/** @param {{currentId?:string, onOpen:(id:string)=>void, heading?:string, description?:string, compact?:boolean, children?:React.ReactNode}} props */
 export function VaultLookup({ currentId, onOpen, heading = 'Open a vault', description = 'Use the number from your vault or the link someone shared with you.', compact = false, children }) {
   const [value, setValue] = useState(currentId || '');
   const [error, setError] = useState('');
@@ -114,11 +126,11 @@ export function VaultLookup({ currentId, onOpen, heading = 'Open a vault', descr
 
 const localTimeFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-export function Time({ seconds, local = false }) {
+export function Time({ seconds, local = false, clock = false }) {
   const date = new Date(seconds * 1000);
   const iso = date.toISOString();
   const exact = `${iso.slice(0, 10)} · ${iso.slice(11, 19)} UTC`;
-  return <time dateTime={iso} title={local ? exact : undefined}>{local ? localTimeFormat.format(date) : exact}</time>;
+  return <time dateTime={iso} title={local || clock ? exact : undefined}>{clock ? `${iso.slice(11, 19)} UTC` : local ? localTimeFormat.format(date) : exact}</time>;
 }
 
 export function FactList({ items, className = '' }) {

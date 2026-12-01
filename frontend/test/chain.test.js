@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { AbiCoder, Interface, JsonRpcSigner, ZeroAddress, ZeroHash, keccak256, solidityPackedKeccak256, toQuantity, zeroPadValue } from "ethers";
-import { CHAINS, REACTIVE_ABI, VAULT_ABI } from "../src/config.js";
-import { LEGACY_WATCHER_READ_ABI } from "../src/config.js";
+import { CHAINS, LEGACY_DEPLOYMENT, LEGACY_WATCHER_READ_ABI, REACTIVE_ABI, VAULT_ABI, deploymentFor } from "../src/config.js";
 import {
   creationFromReceipt, describeTransactionError, getVaultSigner, getWalletProvider, listOwnerVaults, mintedTickets, readTicket,
   readVault, readWalletChainId, readWatcher, requireToken, resolveCreationFromTxHash, submitVaultAction, submitVaultCreation, switchVaultNetwork,
@@ -68,6 +67,8 @@ function baseRpc(payload) {
           if (method.args[0] !== VAULT_ID) return revert("VaultNotFound");
           return result(VAULT, method.name, [OWNER, 600n, 120n, 123n, true, 1, 19n, 2n]);
         case "settlementRequested": return result(VAULT, method.name, [true]);
+        case "settlementRequestedAt": return result(VAULT, method.name, [0x67fffff0n]);
+        case "SETTLEMENT_RETRY_SECONDS": return result(VAULT, method.name, [60n]);
         case "getEncryptedPayload": {
           const idx = method.args[1];
           return result(VAULT, method.name, [NOTE, idx === 0n ? "0xbeef" : "0x", idx === 0n ? 7000 : 3000,
@@ -100,16 +101,12 @@ function lasnaRpc(payload) {
       const [{ to, data }, blockTag] = payload.params;
       assert.equal(to.toLowerCase(), LASNA.reactiveAddress.toLowerCase());
       assert.equal(blockTag, BLOCK);
-      const iface = LEGACY_WATCHER.fragments.some((f) => f.type === "function" && data.startsWith(LEGACY_WATCHER.getFunction(f.name).selector))
-        ? LEGACY_WATCHER
-        : REACTIVE;
+      const iface = REACTIVE;
       const { name } = iface.parseTransaction({ data });
       const values = {
         originChainId: [BASE.chainId], destinationChainId: [BASE.chainId],
         vaultContract: [BASE.vaultAddress], callbackRecipient: [BASE.vaultAddress], callbackGasLimit: [500_000],
-        monitoredVaults: iface === LEGACY_WATCHER
-          ? [0, 0, 0, false, false, false]
-          : [0, 0, 0, 0, false, false, false],
+        monitoredVaults: [0, 0, 0, 0, false, false, false, false, 0, 0],
       };
       return result(iface, name, values[name]);
     }
@@ -161,7 +158,10 @@ for (const [name, abi] of [["OmniLegacyVault", VAULT_ABI], ["OmniLegacyReactive"
 }
 
 test("known deployment chain IDs and addresses are exact", async () => {
-  const deployments = JSON.parse(await readFile(new URL("../../deployments.json", import.meta.url), "utf8"));
+  const deployments = JSON.parse(await readFile(new URL("../../deployments-v1.json", import.meta.url), "utf8"));
+  assert.equal(CHAINS.releaseVersion, 1);
+  assert.equal(deploymentFor(LEGACY_DEPLOYMENT.baseSepolia.vaultAddress).releaseVersion, 0);
+  assert.equal(deploymentFor(OTHER), null);
   assert.equal(BASE.chainId, deployments.baseSepolia.chainId);
   assert.equal(BASE.vaultAddress, deployments.baseSepolia.vaultAddress);
   assert.equal(BASE.callbackProxy, deployments.baseSepolia.callbackProxy);
@@ -178,23 +178,23 @@ test("readVault uses one Base snapshot, distinct vault/beneficiary ownership and
   assert.deepEqual(await readVault(VAULT_ID.toString()), {
     id: VAULT_ID, owner: OWNER, intervalSeconds: 600, graceSeconds: 120, lastActiveAt: 123,
     sweepAllApproved: true, status: 1, ethEscrowed: 19n,
-      contractAddress: '0x0f193B7DAbBF55229742a422f5e9Ab2256cFBF11', settlementRequested: true,
-      releaseVersion: 0,
-      retryAt: 0, blockTime: Number(TIMESTAMP),
+    contractAddress: BASE.vaultAddress, settlementRequested: true,
+    releaseVersion: 1, requestedAt: 0x67fffff0,
+    retryAt: 0x67fffff0 + 60, blockTime: Number(TIMESTAMP),
     encryptedNote: NOTE, beneficiaries: [
       { account: HEIR, shareBps: 7000, encryptedShard: "0xbeef" },
       { account: OTHER, shareBps: 3000, encryptedShard: "0x" },
     ],
   });
-  assert.equal(calls.filter(({ method }) => method === "eth_call").length, 4);
+  assert.equal(calls.filter(({ method }) => method === "eth_call").length, 6);
 });
 
 test("checks the deployed vault's current passphrase hash without sending the words or a candidate hash", async (t) => {
   const words = "cedar  órbit cobalt";
   const replacement = "violet ember canopy";
   let stored = solidityPackedKeccak256(["string"], [words]);
-  // v0 _vaults is slot 9 and the passphrase is the third word of VaultConfig.
-  const entry = BigInt(keccak256(AbiCoder.defaultAbiCoder().encode(["uint256", "uint256"], [VAULT_ID, 9n])));
+  // v1 _vaults is slot 10 and the passphrase is the third word of VaultConfig.
+  const entry = BigInt(keccak256(AbiCoder.defaultAbiCoder().encode(["uint256", "uint256"], [VAULT_ID, 10n])));
   const slot = toQuantity(entry + 2n);
   const calls = useRpc(t, (_url, request) => {
     if (request.method === "eth_getStorageAt") {
@@ -231,7 +231,7 @@ test("Base falls back from a wrong chain but not from a confirmed missing vault"
 
 test("a stalled endpoint is aborted before fallback", async (t) => {
   const realSetTimeout = globalThis.setTimeout;
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 8_000 ? 180 : ms, ...args));
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => realSetTimeout(fn, ms === 20_000 ? 180 : ms, ...args));
   let aborted = false;
   useRpc(t, (url, payload, signal) => {
     if (url !== BASE.rpcs[0]) return baseRpc(payload);
@@ -269,10 +269,31 @@ test("Lasna diagnostics are independent and report inactive/default monitor tele
   assert.deepEqual(await readWatcher(VAULT_ID), {
     id: VAULT_ID, blockTime: Number(TIMESTAMP), originChainId: 84532n, destinationChainId: 84532n,
     vaultContract: BASE.vaultAddress, callbackRecipient: BASE.vaultAddress, callbackGasLimit: 500_000n, balance: 2n, matchesDeployment: true,
-    monitored: { intervalSeconds: 0n, graceSeconds: 0n, lastActiveAt: 0n, warning80Emitted: false,
-      settled: false, active: false },
+    monitored: { intervalSeconds: 0n, graceSeconds: 0n, lastActiveAt: 0n, timerVersion: 0n, warningDispatched: false,
+      settled: false, active: false, closed: false, lastRequestAt: 0n, lastRequestVersion: 0n },
   });
   assert.ok(calls.every(({ url }) => url !== BASE.rpcs[0]));
+});
+
+test("a historical watcher link still decodes the six-field legacy record", async (t) => {
+  const legacy = LEGACY_DEPLOYMENT;
+  useRpc(t, (_url, payload) => {
+    if (payload.method === 'eth_getBalance') return { result: '0x0' };
+    if (payload.method === 'eth_call') {
+      const [{ to, data }] = payload.params;
+      assert.equal(to.toLowerCase(), legacy.reactiveLasna.reactiveAddress.toLowerCase());
+      const { name } = LEGACY_WATCHER.parseTransaction({ data });
+      const values = { originChainId: [84532], destinationChainId: [84532], callbackGasLimit: [500000],
+        vaultContract: [legacy.baseSepolia.vaultAddress], callbackRecipient: [legacy.baseSepolia.vaultAddress],
+        monitoredVaults: [600, 60, 1555, true, false, true] };
+      return result(LEGACY_WATCHER, name, values[name]);
+    }
+    return lasnaRpc(payload);
+  });
+  const read = await readWatcher(VAULT_ID, legacy.baseSepolia.vaultAddress);
+  assert.equal(read.matchesDeployment, true);
+  assert.deepEqual(read.monitored, { intervalSeconds: 600n, graceSeconds: 60n, lastActiveAt: 1555n,
+    warning80Emitted: true, settled: false, active: true });
 });
 
 test("Lasna failures do not prevent concurrent Base reads", async (t) => {
@@ -311,6 +332,7 @@ test("owner discovery filters indexed creation events and also opens a saved num
     getItem: () => JSON.stringify([
       { vaultAddress: 42, vaultId: "7" },
       { vaultAddress: OTHER, vaultId: "5" },
+      { vaultId: "6" }, // Historical, unqualified activity cannot identify a v1 vault.
       { vaultAddress: BASE.vaultAddress.toLowerCase(), vaultId: `00${VAULT_ID}` },
     ]),
   } });

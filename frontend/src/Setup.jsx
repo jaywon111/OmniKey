@@ -7,7 +7,6 @@ import { reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from
 import { decryptPassphraseNote, encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
 import { normalizePassphrase, vaultPassphraseHash } from './passphrase';
 import PrivateRecovery from './PrivateRecovery';
-import TimelinePreview from './TimelinePreview';
 import { Button, Disclosure, FactList, Icon, InlineMessage, PassphraseField, SectionHeader } from './ui';
 
 const timeUnits = ['days', 'hours', 'minutes', 'seconds'];
@@ -39,16 +38,16 @@ export function TimingFields({ timing, onChange }) {
 
 const sectionLabels = { timing: 'timing', beneficiaries: 'beneficiaries', deposit: 'ETH deposit', tokens: 'token options', recovery: 'vault passphrase', note: 'private note' };
 
-function SaveButton({ needsBase, onSwitchNetwork, locked, available, submitLabel, formId, className }) {
+function SaveButton({ needsBase, onSwitchNetwork, locked, available, submitLabel, formId, className = '', txAction }) {
   if (!available) return <Button className={className} variant="primary" disabled>Creation not yet available</Button>;
   return needsBase
     ? <Button className={className} variant="primary" icon="wallet" disabled={locked} onClick={onSwitchNetwork}>{locked ? 'Working…' : 'Switch to Base Sepolia'}</Button>
-    : <Button className={className} type="submit" form={formId} variant="primary" trailing="arrow" disabled={locked}>{submitLabel}</Button>;
+    : <Button className={className} type="submit" form={formId} txAction={txAction} variant="primary" trailing="arrow" disabled={locked}>{submitLabel}</Button>;
 }
 
 function DraftSummary({ vault, review, button, summaryId, onReview }) {
   const { clock, deposit, shareTotal, sharesBalanced, issue } = review;
-  const heading = !button.available ? 'Preview your plan' : issue ? 'Needs your attention' : button.needsBase ? 'Switch networks to continue' : vault ? 'Ready to save' : 'Ready to create';
+  const heading = !button.available ? 'Preview your plan' : issue ? `Next: review ${sectionLabels[issue.section]}` : button.needsBase ? 'Switch networks to continue' : vault ? 'Ready to save' : 'Ready to create';
   const hint = !button.available ? 'Vault creation isn’t available yet.' : issue?.text ?? (button.needsBase ? 'Select Base Sepolia in your wallet.' : 'Confirm these settings in your wallet.');
   return <aside className="plan-aside" id={summaryId} aria-labelledby={`${summaryId}-heading`}>
     <section className="plan-summary">
@@ -99,8 +98,8 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   const needed = threshold ?? suggestedThreshold(beneficiaries.length);
   const review = reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phrase, noteChoice, previousMode, note, prepared, sharesSaved });
   const locked = busy || !!working;
-  const submitLabel = locked ? 'Working…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault';
-  const saveButton = { formId, needsBase, onSwitchNetwork, locked, available, submitLabel };
+  const submitLabel = working === 'shares' ? 'Making recovery cards…' : working === 'save' ? 'Preparing your plan…' : locked ? 'Please wait…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault';
+  const saveButton = { formId, needsBase, onSwitchNetwork, locked, available, submitLabel, txAction: editing ? 'updateVaultConfig' : 'createVault' };
   const formError = error || submissionIssue?.text;
 
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError, submissionIssue]);
@@ -108,9 +107,10 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   function reviewSection(section) {
     const target = document.getElementById(`${id}-${section}`);
     if (!target) return;
-    if (target.tagName === 'DETAILS') target.open = true;
+    if (target instanceof HTMLDetailsElement) target.open = true;
     target.scrollIntoView({ block: 'start' });
-    target.querySelector('input, select, textarea')?.focus({ preventScroll: true });
+    const field = target.querySelector('input, select, textarea');
+    if (field instanceof HTMLElement) field.focus({ preventScroll: true });
   }
 
   function updateRow(key, field, value) {
@@ -200,9 +200,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
           </div>
           <TimingFields timing={timing} onChange={timing => setClockDraft({ timing, beforeQuick: null })}/>
           {review.timingIssue && <InlineMessage kind="error">{review.timingIssue.text}</InlineMessage>}
-          <TimelinePreview source={editing ? 'edit' : 'draft'} start={previewStart} interval={review.clock?.interval} grace={review.clock?.grace}
-            deposit={review.deposit} shares={review.shares} balanced={review.sharesBalanced} releaseVersion={vault?.releaseVersion}/>
-        </section>
+</section>
 
         <section className="form-section" id={`${id}-beneficiaries`}>
           <SectionHeader title="Beneficiaries & shares" step="02">Ask each person for their wallet address. The shares must add up to 100%.</SectionHeader>
@@ -253,8 +251,8 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
           ? 'It restarts the check-in clock and clears any release request.'
           : 'It doesn’t change when you last checked in.'}</InlineMessage>}
         {needsBase && <div className="wallet-check"><Icon name="wallet"/><div className="wallet-check-info"><strong>Your wallet is on a different network.</strong><p>Switch to Base Sepolia, then continue with this plan. Your settings won’t change.</p></div></div>}
-        {formError && <div className="submit-error" ref={errorRef} tabIndex="-1">
-          <InlineMessage kind="error" action={<button type="button" className="icon-button" aria-label="Dismiss error" onClick={() => { setError(''); onDismissIssue(); }}><Icon name="close" size={16}/></button>}>
+        {formError && <div className="submit-error" ref={errorRef} tabIndex={-1}>
+          <InlineMessage kind={submissionIssue?.kind || 'error'} action={<button type="button" className="icon-button" aria-label="Dismiss message" onClick={() => { setError(''); onDismissIssue(); }}><Icon name="close" size={16}/></button>}>
             {formError}{submissionIssue?.hash && <div className="button-row notice-tools">
               <a className="receipt-link" href={`${CHAINS.baseSepolia.explorer}/tx/${submissionIssue.hash}`} target="_blank" rel="noreferrer">View receipt <Icon name="upRight" size={15}/></a>
               {onResolveCreation && <Button variant="quiet" onClick={onResolveCreation}>Find created vault</Button>}

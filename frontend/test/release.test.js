@@ -45,6 +45,8 @@ test('terminal Base states and legacy vaults never allow request or retry', () =
   const legacy = read({ ...afterCooldown, releaseVersion: 0 });
   assert.equal(legacy.kind, 'unavailable');
   assert.equal(legacy.canRequest, false);
+  assert.equal(read({ ...afterCooldown, status: 2 }).kind, 'triggered');
+  assert.equal(read({ ...afterCooldown, status: 2 }).canRequest, false);
   assert.equal(read({ ...afterCooldown, status: 3 }).kind, 'distributed');
   assert.equal(read({ ...afterCooldown, status: 3 }).canRequest, false);
   assert.equal(read({ ...afterCooldown, status: 4 }).kind, 'closed');

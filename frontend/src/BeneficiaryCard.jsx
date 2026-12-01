@@ -37,7 +37,12 @@ export default function BeneficiaryCard({ vault, index = null, ticket = '' }) {
 
   return <section className="share-card" aria-labelledby={headingId}>
     <div className="card-face">
-      <div className="card-heading"><h2 id={headingId}>Beneficiary card</h2><Icon name="ticket" size={22}/></div>
+      <div className="card-heading"><h2 id={headingId}>Beneficiary card</h2>
+        <svg className="handoff-seal" width="46" height="38" viewBox="0 0 46 38" fill="none" aria-hidden="true" focusable="false">
+          <path d="M4 19h7m24 0h7M23 2v4m0 26v4" stroke="currentColor"/>
+          <circle cx="23" cy="19" r="13.5" stroke="currentColor" strokeDasharray="1 3.25"/>
+          <path d="m23 9 10 10-10 10-10-10z" stroke="currentColor"/><path d="m23 15 4 4-4 4-4-4z" fill="currentColor"/>
+        </svg></div>
       <div className="card-id">
         <div><span>Vault number</span><strong className="break-anywhere">#{String(vault.id)}</strong></div>
         {index !== null && <div><span>Person {index + 1} · Share</span><strong>{percent(shareBps)}</strong></div>}
