@@ -689,34 +689,40 @@ async function readCreationBalance(signer, from) {
 }
 
 async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
-  let gasLimit, estimateError;
   try {
-    gasLimit = getUint(await creationRead(signer, "eth_estimateGas", [rpcTx], () => signer.estimateGas(tx)));
-    if (gasLimit === 0n) throw new Error("The wallet returned a zero gas estimate.");
+    const gasLimit = getUint(await creationRead(signer, "eth_estimateGas", [rpcTx], () => signer.estimateGas(tx)));
+    if (gasLimit > 0n) return gasLimit;
   } catch (error) {
     if (decodeWriteRevert(error)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: error });
     if (writeErrorCode(error)) throw preflightError(error, "VAULT_CREATION_ESTIMATE_FAILED");
-    estimateError = new ChainError("VAULT_CREATION_ESTIMATE_FAILED", { cause: error });
   }
 
-  if (!hasVaultCode || estimateError) {
-    await assertCreationContext(signer, tx.from);
-    try {
-      const result = await creationRead(signer, "eth_call", [rpcTx, "latest"], () => signer.call(tx));
-      if (!hasVaultCode && result === "0x") throw new ChainError("VAULT_NOT_DEPLOYED");
-      VAULT.decodeFunctionResult("createVault", result);
-    } catch (error) {
-      if (decodeWriteRevert(error)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: error });
-      if (error instanceof ChainError || writeErrorCode(error) || !estimateError) {
-        throw preflightError(error, "VAULT_CHECK_FAILED");
-      }
-      throw new ChainError("VAULT_CREATION_ESTIMATE_FAILED", { cause: [error, estimateError] });
-    }
+  await assertCreationContext(signer, tx.from);
+  try {
+    const result = await creationRead(signer, "eth_call", [rpcTx, "latest"], () => signer.call(tx));
+    if (!hasVaultCode && result === "0x") throw new ChainError("VAULT_NOT_DEPLOYED");
+    VAULT.decodeFunctionResult("createVault", result);
+  } catch (error) {
+    if (decodeWriteRevert(error)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: error });
+    throw preflightError(error, "VAULT_CHECK_FAILED");
   }
-  // A successful static call proves execution, not the fee. Never ask the
-  // wallet to sign if it couldn't estimate the actual creation transaction.
-  if (estimateError) throw estimateError;
-  return gasLimit;
+
+  try {
+    const fallbackGas = await withRead(BASE, async (provider) => {
+      const est = await provider.estimateGas({
+        to: tx.to,
+        from: tx.from,
+        data: tx.data,
+        value: tx.value ?? 0n,
+      });
+      return getUint(est);
+    });
+    if (fallbackGas > 0n) return (fallbackGas * 120n) / 100n;
+  } catch (fallbackError) {
+    if (decodeWriteRevert(fallbackError)) throw new ChainError("VAULT_CREATION_REVERTED", { cause: fallbackError });
+  }
+
+  throw new ChainError("VAULT_CREATION_ESTIMATE_FAILED");
 }
 
 async function creationFeePerGas(signer) {

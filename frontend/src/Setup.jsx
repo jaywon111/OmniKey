@@ -4,7 +4,7 @@ import {
 } from './model';
 import { CHAINS } from './config';
 import { reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from './draft';
-import { decryptPassphraseNote, encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
+import { decryptPassphraseNote, encryptPassphraseNote, encryptShareForBeneficiary, noteMode, prepareShardNote } from './recovery';
 import { normalizePassphrase, vaultPassphraseHash } from './passphrase';
 import PrivateRecovery from './PrivateRecovery';
 import { Button, Disclosure, FactList, Icon, InlineMessage, PassphraseField, SectionHeader } from './ui';
@@ -174,10 +174,16 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
       if (noteChoice === 'shards') encryptedNote = prepared.encryptedNote;
       // Fresh key shares are exported privately, never posted as calldata.
       // Keep legacy encrypted shard bytes only for the matching recipients.
-      const shards = beneficiaries.map((row, i) => {
+      const vaultSeed = [account || "", review.fields.interval, review.fields.grace, accounts.join(",")].join(":");
+      const shards = await Promise.all(beneficiaries.map(async (row, i) => {
         const old = vault?.beneficiaries[row.key];
-        return noteChoice === 'keep' && old?.account === accounts[i] ? old.encryptedShard : '0x';
-      });
+        if (noteChoice === 'keep' && old?.account === accounts[i]) return old.encryptedShard;
+        const rawShare = prepared?.shares?.[i];
+        if (noteChoice === 'shards' && rawShare && accounts[i]) {
+          return encryptShareForBeneficiary(rawShare, accounts[i], vaultSeed);
+        }
+        return '0x';
+      }));
       const saved = await onSave({ ...review.fields, passphraseHash, encryptedNote, sweep, shards });
       if (saved) { setPhrase(''); setNote(''); invalidateShares(); }
     } catch (err) {

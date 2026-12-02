@@ -1371,3 +1371,42 @@ button[class*="primary"] {
   font-size: 0.875rem;
   font-weight: 600;
 }
+
+.field--invalid input,
+.field--invalid select,
+.field--invalid textarea {
+  border-color: #d94848;
+  box-shadow: 0 0 0 1px #d94848;
+}
+
+/* Explicit Connect wallet visibility */
+.wallet-area .connect-button,
+.wallet-area .network-switch {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: #f3f7fa;
+  color: #090d16;
+  border: 1px solid #ffffff;
+  font-size: 0.85rem;
+  font-weight: 700;
+  opacity: 1;
+  visibility: visible;
+}
+.wallet-area .connect-button svg,
+.wallet-area .network-switch svg {
+  color: #090d16;
+  stroke: currentColor;
+  flex-shrink: 0;
+}
+.wallet-area .connect-button:hover:not(:disabled),
+.wallet-area .network-switch:hover:not(:disabled) {
+  background: #ffffff;
+  color: #090d16;
+}

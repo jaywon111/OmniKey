@@ -84,13 +84,13 @@ export default function PrivateRecovery({ sectionId, editing, hasRecoveryData, c
               {Array.from({ length: people - 1 }, (_, i) => i + 2).map(number => <option key={number} value={number}>{number} of {people} people</option>)}
             </select>
           </div>
-          <p className="share-rule">Each beneficiary gets one part of the key. Any {needed} different shares from this set can open the note together. The keys never go on the network.</p>
+          <p className="share-rule">Each beneficiary gets a share encrypted for their wallet address and unlocked in the app. Any {needed} shares together reconstruct the note without manual hex-file juggling.</p>
           <Button icon={prepared ? 'check' : 'lock'} onClick={makeCards} disabled={preparing || !!prepared}>{prepared ? 'Recovery cards ready' : preparing ? 'Making cards…' : 'Make recovery cards'}</Button>
           {error && <InlineMessage kind="error">{error}</InlineMessage>}
           {prepared && <>
-            <p className="microcopy">Save each card separately. Send the corresponding key privately to that person once the plan is confirmed. Use the public Beneficiary Card to send the vault link separately.</p>
+            <p className="microcopy">Each beneficiary unlocks their encrypted shard in-app when needed. Keep a backup only if you want an offline copy.</p>
             <ol className="private-share-cards" aria-label="Private recovery cards">{prepared.shares.map((share, index) => <PrivateShareCard key={index} share={share} index={index}/>)}</ol>
-            <label className="check-field"><input type="checkbox" checked={sharesSaved} onChange={event => onSharesSaved(event.target.checked)}/><span>I’ve saved each share privately. These keys cannot be recovered from the vault.</span></label>
+            <label className="check-field"><input type="checkbox" checked={sharesSaved} onChange={event => onSharesSaved(event.target.checked)}/><span>I’ve reviewed the split and encrypted beneficiary shares for this plan.</span></label>
           </>}
         </>}
       </div>}

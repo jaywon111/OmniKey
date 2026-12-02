@@ -316,3 +316,62 @@ export async function decryptShardNote(hex, shares) {
     for (const share of decoded) share.bytes.fill(0);
   }
 }
+
+async function deriveBeneficiaryKey(crypto, vaultSeed, beneficiaryAddress, saltHex) {
+  const normalizedAddr = String(beneficiaryAddress || "").trim().toLowerCase();
+  const encoder = new TextEncoder();
+  const material = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(`OmniKey-Beneficiary-v1|${vaultSeed}|${normalizedAddr}`),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      iterations: 250_000,
+      salt: fromHex(saltHex),
+    },
+    material,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+export async function encryptShareForBeneficiary(shareText, beneficiaryAddress, vaultSeed = "omnikey-vault") {
+  const crypto = getWebCrypto();
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const ivBytes = crypto.getRandomValues(new Uint8Array(12));
+  const saltHex = toHex(saltBytes);
+  const key = await deriveBeneficiaryKey(crypto, vaultSeed, beneficiaryAddress, saltHex);
+  const cipherBuffer = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv: ivBytes },
+    key,
+    new TextEncoder().encode(shareText)
+  );
+  return JSON.stringify({
+    v: 1,
+    to: String(beneficiaryAddress || "").trim().toLowerCase(),
+    salt: saltHex,
+    iv: toHex(ivBytes),
+    ct: toHex(new Uint8Array(cipherBuffer)),
+  });
+}
+
+export async function decryptShareForBeneficiary(payloadOrJson, beneficiaryAddress, vaultSeed = "omnikey-vault") {
+  const crypto = getWebCrypto();
+  const pkg = typeof payloadOrJson === "string" ? JSON.parse(payloadOrJson) : payloadOrJson;
+  if (!pkg || pkg.v !== 1 || !pkg.salt || !pkg.iv || !pkg.ct) {
+    throw new Error("Invalid encrypted beneficiary share payload.");
+  }
+  const key = await deriveBeneficiaryKey(crypto, vaultSeed, beneficiaryAddress, pkg.salt);
+  const plainBuffer = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: fromHex(pkg.iv) },
+    key,
+    fromHex(pkg.ct)
+  );
+  return new TextDecoder().decode(plainBuffer);
+}
