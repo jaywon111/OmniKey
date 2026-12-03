@@ -40,7 +40,6 @@ function PrivateShareCard({ share, index }) {
   return <li className="private-share-card">
     <div><h3>Person {person}</h3><p>Private key share {person}</p></div>
     <div className="button-row">
-      <Button icon="copy" aria-label={`Copy key for person ${person}`} onClick={() => copy('Key copied.')}>Copy key</Button>
       <Button icon="send" aria-label={`Share key privately with person ${person}`} onClick={sharePrivately}>Share privately</Button>
       <Button icon="download" variant="quiet" aria-label={`Save key file for person ${person}`} onClick={() => saveShare(share, person)}>Save file</Button>
     </div>
