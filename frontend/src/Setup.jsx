@@ -69,6 +69,15 @@ function DraftSummary({ vault, review, button, summaryId, onReview }) {
   </aside>;
 }
 
+
+function toHexShard(value) {
+  if (typeof value === "string" && /^0x[0-9a-fA-F]*$/.test(value) && value.length % 2 === 0) {
+    return value;
+  }
+  const bytes = new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
+  return "0x" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
 export default function Setup({ vault = null, onSave, busy, account, needsBase, onSwitchNetwork, submissionIssue, onResolveCreation, onDismissIssue, onCancel, creationAvailable }) {
   const editing = !!vault;
   const available = editing || creationAvailable;
@@ -153,7 +162,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
     event.preventDefault();
     if (locked || !available) return;
     if (needsBase) { await onSwitchNetwork(); return; }
-    if (!review.fields) { reviewSection(review.issue.section); return; }
+    if (!review.fields) { reviewSection(review.issue.section, review.issue); return; }
     setError('');
     onDismissIssue();
     setWorking('save');
@@ -213,7 +222,17 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
           <div className="people-editor">
             {beneficiaries.map((row, index) => <div className="person-row" key={row.key}>
               <div className="field person-address"><label htmlFor={`${id}-person-${row.key}`}>Person {index + 1} · wallet address</label><input id={`${id}-person-${row.key}`} placeholder="0x…" value={row.account} onChange={e => updateRow(row.key, 'account', e.target.value)} autoCapitalize="none" spellCheck="false" maxLength={64}/></div>
-              <div className="field person-share"><label htmlFor={`${id}-share-${row.key}`}>Share<span className="sr-only"> for person {index + 1}</span></label><div className="input-suffix"><input id={`${id}-share-${row.key}`} placeholder="0" value={row.share} onChange={e => updateRow(row.key, 'share', e.target.value)} inputMode="decimal" maxLength={6}/><span aria-hidden="true">%</span></div></div>
+              {(() => {
+    const isZeroShare = review.zeroShareIndex === index;
+    return <div className={`field person-share${isZeroShare ? ' share-field--invalid' : ''}`}>
+      <label htmlFor={`${id}-share-${row.key}`}>Share<span className="sr-only"> for person {index + 1}</span></label>
+      <div className="input-suffix">
+        <input id={`${id}-share-${row.key}`} placeholder="0" value={row.share} onChange={e => updateRow(row.key, 'share', e.target.value)} inputMode="decimal" maxLength={6} aria-invalid={isZeroShare || undefined}/>
+        <span aria-hidden="true">%</span>
+      </div>
+      {isZeroShare && <small className="share-error-note" role="alert">Shares cannot be 0%.</small>}
+    </div>;
+  })()}
               {beneficiaries.length > 1 && <button className="icon-button remove-person" aria-label={`Remove person ${index + 1}`} type="button" onClick={() => updatePeople(rows => rows.filter(person => person.key !== row.key))}><Icon name="close"/></button>}
             </div>)}
           </div>

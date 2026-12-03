@@ -36,6 +36,9 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
   const shares = beneficiaries.map(row => parsePercent(row.share));
   const shareTotal = shares.reduce((total, share) => total + (share ?? 0), 0);
   const sharesBalanced = shareTotal === BPS && shares.every(share => share > 0);
+  const zeroShareIndex = shares.findIndex(share => share !== null && share <= 0);
+  const zeroShareIssue = zeroShareIndex !== -1 ? { section: "beneficiaries", field: `share-${zeroShareIndex}`, text: "Shares cannot be 0%." } : null;
+
   const clock = check('timing', () => validateTiming(timing));
   const deadline = check('timing', () => {
     if (vault && clock.value && vault.blockTime >= vault.lastActiveAt + clock.value.interval + clock.value.grace) {
@@ -75,7 +78,7 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
       }
     }
   });
-  const issue = [clock, deadline, people, funds, listed, recovery, privateNote].find(result => result.issue)?.issue;
+  const issue = zeroShareIssue ?? [clock, deadline, people, funds, listed, recovery, privateNote].find(result => result.issue)?.issue;
   return {
     clock: clock.value,
     timingIssue: clock.issue ?? deadline.issue,
@@ -88,6 +91,7 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
     phraseRequired,
     phraseReady,
     issue,
+    zeroShareIndex,
     fields: issue ? null : { ...clock.value, ...people.value, value: vault ? 0n : funds.value, listedTokens: listed.value },
   };
 }

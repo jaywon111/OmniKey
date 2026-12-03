@@ -435,7 +435,7 @@ export default function App() {
         <div className="wallet-area">
           <span className="network-context"><i aria-hidden="true"/> Test network</span>
           {needsBase ? <Button icon="wallet" className="connect-button network-switch" onClick={handleSwitchNetwork} disabled={walletBusy} aria-label="Switch to Base Sepolia">{switching ? 'Switching…' : 'Switch network'}</Button>
-            : account ? <span className="wallet-connected" role="status"><Icon name="check" size={16}/> Wallet connected</span>
+            : account ? <span className="wallet-connected wallet-badge" role="status" title={account}><Icon name="check" size={16}/><span>{account.slice(0, 6)}…{account.slice(-4)}</span></span>
               : <Button icon="wallet" className="connect-button" onClick={handleConnect} disabled={walletBusy}>{connecting ? 'Connecting…' : 'Connect wallet'}</Button>}
         </div>
       </div>
