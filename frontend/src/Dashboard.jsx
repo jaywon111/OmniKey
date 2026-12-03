@@ -14,7 +14,7 @@ import { MAX_SAMPLE_AGE } from './vault-clock.js';
 import './styles.css';
 import './workspace.css';
 
-const navigation = [['vault', 'My Vault'], ['setup', 'Create Vault'], ['beneficiary', 'Claim']];
+const navigation = [['vault', 'My Vault'], ['setup', 'Create Vault · v2'], ['beneficiary', 'Claim']];
 const activityLabels = {
   createVault: 'Vault creation', updateVaultConfig: 'Plan update', ping: 'Check-in',
   requestSettlement: 'Release request', depositAssets: 'Deposit', approveToken: 'Token approval', closeVault: 'Vault closure',
