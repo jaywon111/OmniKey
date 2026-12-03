@@ -195,7 +195,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         if (noteChoice === 'keep' && old?.account === accounts[i]) return old.encryptedShard;
         const rawShare = prepared?.shares?.[i];
         if (noteChoice === 'shards' && rawShare && accounts[i]) {
-          return encryptShareForBeneficiary(rawShare, accounts[i], vaultSeed);
+          return toHexShard(await encryptShareForBeneficiary(rawShare, accounts[i], vaultSeed));
         }
         return '0x';
       }));
