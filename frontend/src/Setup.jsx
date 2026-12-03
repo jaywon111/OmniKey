@@ -113,12 +113,18 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
 
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError, submissionIssue]);
 
-  function reviewSection(section) {
+    function reviewSection(section, issueObj = null) {
     const target = document.getElementById(`${id}-${section}`);
     if (!target) return;
     if (target instanceof HTMLDetailsElement) target.open = true;
     target.scrollIntoView({ block: 'start' });
-    const field = target.querySelector('input, select, textarea');
+    let field = null;
+    if (issueObj?.field?.startsWith('share-')) {
+      const idx = Number(issueObj.field.slice('share-'.length));
+      const row = beneficiaries[idx];
+      if (row) field = document.getElementById(`${id}-share-${row.key}`);
+    }
+    if (!field) field = target.querySelector('input, select, textarea');
     if (field instanceof HTMLElement) field.focus({ preventScroll: true });
   }
 

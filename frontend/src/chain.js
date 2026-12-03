@@ -699,7 +699,18 @@ async function estimateVaultCreation(signer, tx, rpcTx, hasVaultCode) {
 
   await assertCreationContext(signer, tx.from);
   try {
-    const result = await creationRead(signer, "eth_call", [rpcTx, "latest"], () => signer.call(tx));
+    let result;
+    try {
+      result = await creationRead(signer, "eth_call", [rpcTx, "latest"], () => signer.call(tx));
+    } catch (walletCallError) {
+      if (decodeWriteRevert(walletCallError)) throw walletCallError;
+      result = await withRead(BASE, (provider) => provider.call({
+        to: tx.to,
+        from: tx.from,
+        data: tx.data,
+        value: tx.value ?? 0n,
+      }));
+    }
     if (!hasVaultCode && result === "0x") throw new ChainError("VAULT_NOT_DEPLOYED");
     VAULT.decodeFunctionResult("createVault", result);
   } catch (error) {
