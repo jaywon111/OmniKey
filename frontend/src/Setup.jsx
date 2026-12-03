@@ -124,7 +124,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
       const row = beneficiaries[idx];
       if (row) field = document.getElementById(`${id}-share-${row.key}`);
     }
-    if (!field) field = target.querySelector('input, select, textarea');
+    if (!field && !issueObj?.field?.startsWith('share-')) field = target.querySelector('input, select, textarea');
     if (field instanceof HTMLElement) field.focus({ preventScroll: true });
   }
 

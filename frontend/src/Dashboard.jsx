@@ -198,6 +198,7 @@ export default function App() {
       accountRevision.current += 1;
       if (!listening) return;
       const next = accountFrom(accounts);
+      if (!next && walletAccount.current) return;
       walletAccount.current = next;
       setAccount(next);
     };

@@ -34,7 +34,7 @@ function PrivateShareCard({ share, index }) {
       try { await navigator.share({ title, text: share }); setFeedback('Share handed off. Send it only to this person.'); return; }
       catch (error) { if (error.name === 'AbortError') return; }
     }
-    await copy('Key copied. Paste it into a private message to this person.');
+    setFeedback('Use Share privately or Save file to hand off this share.');
   }
 
   return <li className="private-share-card">
