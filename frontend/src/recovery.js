@@ -1,3 +1,4 @@
+import { normalizePassphrase } from './passphrase';
 // Version 1 binary envelope (encoded as 0x-prefixed hex):
 //   "OL" | version | mode | salt or share set ID (16 bytes) | [k | n] | IV (12 bytes)
 //   | AES-GCM ciphertext | tag (16 bytes)
@@ -110,7 +111,7 @@ function requirePassphrase(passphrase) {
 }
 
 async function derivePassphraseKey(crypto, passphrase, header, usage) {
-  const passwordBytes = new TextEncoder().encode(passphrase);
+  const passwordBytes = new TextEncoder().encode(normalizePassphrase(passphrase));
   try {
     const material = await crypto.subtle.importKey('raw', passwordBytes, 'PBKDF2', false, ['deriveKey']);
     return await crypto.subtle.deriveKey({

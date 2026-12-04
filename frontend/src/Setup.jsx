@@ -145,26 +145,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
     setBeneficiaries(rows => rows.map((row, i) => ({ ...row, share: String((floor + (i < spare ? 1 : 0)) / 100) })));
   }
 
-  function invalidateShares() {
-    setPrepared(null);
-    setSharesSaved(false);
-    setShareError('');
-  }
-
-  async function makeShares() {
-    setWorking('shares');
-    invalidateShares();
-    try {
-      validateNote(note, 'shards');
-      const recipients = beneficiaries.map((row, i) => walletAddress(row.account, `wallet address for person ${i + 1}`));
-      if (new Set(recipients).size !== recipients.length) throw new Error('Each person who gets a share needs a different receiving wallet.');
-      setPrepared(await prepareShardNote(note, needed, recipients.length));
-    } catch (err) {
-      setShareError(err.message || 'Could not make the shares.');
-    } finally { setWorking(''); }
-  }
-
-  async function submit(event) {
+    async function submit(event) {
     event.preventDefault();
     if (locked || !available) return;
     if (needsBase) { await onSwitchNetwork(); return; }
@@ -186,19 +167,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
         }
       }
       if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, words);
-      if (noteChoice === 'shards') encryptedNote = prepared.encryptedNote;
-      // Fresh key shares are exported privately, never posted as calldata.
-      // Keep legacy encrypted shard bytes only for the matching recipients.
-      const vaultSeed = [account || "", review.fields.interval, review.fields.grace, accounts.join(",")].join(":");
-      const shards = await Promise.all(beneficiaries.map(async (row, i) => {
-        const old = vault?.beneficiaries[row.key];
-        if (noteChoice === 'keep' && old?.account === accounts[i]) return old.encryptedShard;
-        const rawShare = prepared?.shares?.[i];
-        if (noteChoice === 'shards' && rawShare && accounts[i]) {
-          return toHexShard(await encryptShareForBeneficiary(rawShare, accounts[i], vaultSeed));
-        }
-        return '0x';
-      }));
+      const shards = beneficiaries.map((row) => vault?.beneficiaries?.[row.key]?.encryptedShard || '0x');
       const saved = await onSave({ ...review.fields, passphraseHash, encryptedNote, sweep, shards });
       if (saved) { setPhrase(''); setNote(''); invalidateShares(); }
     } catch (err) {

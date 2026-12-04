@@ -44,7 +44,7 @@ export function ReleaseControl({ vault, release, locked, runTx, refresh, primary
     });
   };
   return <>
-    <p>{pending ? 'Base Sepolia recorded the request, but has not confirmed a payout.' : 'Anyone can queue the automated payout. Requesting release does not itself move funds.'}</p>
+    <p>{pending ? 'Base Sepolia recorded the request, but has not confirmed a payout.' : 'The grace buffer has ended. Submit the release request on Base to start beneficiary distribution.'}</p>
     {pending && !canRequest && vault.retryAt > 0 && <p>Retry available from <Time seconds={vault.retryAt}/> on Base.</p>}
     <Button txAction="requestSettlement" variant={primary ? 'primary' : 'secondary'} trailing={primary ? 'arrow' : undefined} disabled={locked || !canRequest} onClick={request}>{pending ? 'Retry release' : 'Request release'}</Button>
   </>;

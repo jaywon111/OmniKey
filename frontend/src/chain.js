@@ -866,8 +866,16 @@ async function broadcastVaultWrite(signer, request, rpcTx) {
 export async function submitVaultAction(signer, method, ...args) {
   const tx = await method.populateTransaction(...args);
   const from = await signer.getAddress();
-  const rpcTx = { from: from.toLowerCase(), to: tx.to.toLowerCase(), data: tx.data, value: toQuantity(tx.value ?? 0n) };
-  return broadcastVaultWrite(signer, { ...tx, from, chainId: BASE.chainId }, rpcTx);
+  const value = tx.value ?? 0n;
+  const rpcTx = { from: from.toLowerCase(), to: tx.to.toLowerCase(), data: tx.data, value: toQuantity(value) };
+  let gasLimit;
+  try {
+    const estimated = await signer.provider?.estimateGas?.({ ...tx, from, value });
+    if (estimated) gasLimit = (BigInt(estimated) * 125n) / 100n;
+  } catch {
+    gasLimit = 300_000n;
+  }
+  return broadcastVaultWrite(signer, { ...tx, from, value, ...(gasLimit ? { gasLimit } : {}), chainId: BASE.chainId }, rpcTx);
 }
 
 const REVERT_MESSAGES = {

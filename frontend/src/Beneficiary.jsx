@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { readTicket, toUserError, verifyVaultPassphrase } from './chain';
 import { parseId, percent } from './model';
 import { normalizePassphrase } from './passphrase';
-import { decryptPassphraseNote, decryptShardNote, noteMode } from './recovery';
+import { decryptPassphraseNote, noteMode } from './recovery';
 import { vaultReleaseState } from './release.js';
 import { Button, FactList, Icon, InlineMessage, PageHeader, PassphraseField, SectionHeader, Time, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
@@ -134,7 +134,7 @@ function Recovery({ vault }) {
           setVerification({ kind: 'idle' });
           if (mode === 'passphrase') { setPrivateNote(null); setLocal({ kind: 'idle' }); }
         }} placeholder="Enter the phrase you received" disabled={phraseBusy}
-          note="The words stay on this device."/>
+          note="At least 3 words recommended; all in small letters."/>
         <div className="note-open"><Button type="submit" icon="lock" disabled={phraseBusy}>
           {mode === 'passphrase' ? 'Confirm vault & open note' : 'Confirm vault'}
         </Button></div>
@@ -144,11 +144,7 @@ function Recovery({ vault }) {
     <section className="claim-section">
       <SectionHeader title="Private note">{mode === 'passphrase' ? 'The passphrase above also opens this note.' : mode === 'none' ? 'No private note was left for this vault.' : undefined}</SectionHeader>
       {mode === 'unknown' && <InlineMessage>OmniKey can’t open this note’s format. Ask the vault owner for instructions.</InlineMessage>}
-      {mode === 'shards' && <div className="note-open">
-        <div className="field"><label htmlFor={`${id}-shares`}>Recovery shares</label><textarea id={`${id}-shares`} rows={4} placeholder="One share per line" value={shares} onChange={e => { setShares(e.target.value); setLocal({ kind: 'idle' }); setPrivateNote(null); }} disabled={opening} maxLength={8_000} spellCheck="false" autoCapitalize="none"/><small>Ask the owner how many shares you need. Use different shares from the same set.</small></div>
-        <label className="file-label">Add saved share files<input type="file" accept=".txt,text/plain" multiple disabled={opening} onChange={importFiles}/></label>
-        <Button icon="lock" disabled={opening} onClick={() => openNote(() => decryptShardNote(vault.encryptedNote, shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean)))}>Combine shares & open note</Button>
-      </div>}
+      
       {local.kind !== 'idle' && <InlineMessage kind={local.kind}>{local.text}</InlineMessage>}
       {privateNote !== null && <div className="opened-note"><div className="minor-label"><Icon name="lock" size={16}/> Open on this device</div><pre>{privateNote}</pre><Button variant="quiet" onClick={() => { setPrivateNote(null); setPhrase(''); setShares(''); setLocal({ kind: 'idle' }); }}>Hide & clear</Button></div>}
     </section>
