@@ -99,8 +99,8 @@ function VaultIntro({ id, vault, release, account, locked, load, refresh, discov
     <div className="desk-actions">
       {claimFirst ? <Button variant="primary" trailing="arrow" onClick={onClaim}>{releaseInPlay ? 'View release status' : 'View beneficiary details'}</Button>
         : needsBase ? <Button variant="primary" icon="wallet" disabled={locked} onClick={onSwitchNetwork}>Switch to Base Sepolia</Button>
-          : <Button txAction="ping" variant="primary" icon="wave" disabled={locked} onClick={onCheckIn}>I’m still here</Button>}
-      {!terminal && kind !== 'triggered' && <Button icon="plus" onClick={onDeposit}>Add funds</Button>}
+          : <Button txAction="ping" variant="primary" icon="wave" disabled={locked} onClick={onCheckIn}>{!isExpiredOrClosed && 'I’m still here'}</Button>}
+      {!terminal && kind !== 'triggered' && <Button icon="plus" onClick={onDeposit}>{!isExpiredOrClosed && 'Add funds'}</Button>}
       {releaseInPlay && !claimFirst && <Button variant="quiet" trailing="arrow" onClick={onClaim}>Review release</Button>}
     </div>
     <p className="desk-helper">{terminal ? 'This plan no longer accepts changes.' : !owns ? 'Only the owner’s wallet can check in.' : needsBase ? 'Your wallet needs to be on the vault’s network to sign.' : account ? 'Your wallet will ask you to confirm.' : 'Check in with the wallet that owns this vault.'}</p>
@@ -216,7 +216,7 @@ function VaultActions({ vault, release, account, locked, runTx, refresh, onEdit 
   const releaseHint = pending ? (release.canRequest ? 'Retry available' : 'Waiting for payout')
     : release.canRequest ? 'Eligible on the latest Base block' : 'Available after the grace buffer';
   return <section className="vault-actions" aria-label="Manage the vault">
-    <SectionHeader title="Manage your plan">Update your settings or add funds while the vault is open.</SectionHeader>
+    <SectionHeader title="{!isExpiredOrClosed && 'Manage your plan'}">Update your settings or add funds while the vault is open.</SectionHeader>
     <div className="actions-list">
       <div className="action-row"><Icon name="timer"/><div><h3>Plan settings</h3><p>Change the clock, beneficiaries, or recovery details.</p></div><Button onClick={onEdit} disabled={locked || !ownerCan} trailing="arrow">Edit plan</Button></div>
       <Disclosure id="vault-deposits" title="Add funds" hint="Test ETH or a listed token" icon="plus"><DepositForm vault={vault} runTx={runTx} locked={locked} account={account} refresh={refresh}/></Disclosure>

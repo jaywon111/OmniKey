@@ -82,7 +82,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   const editing = !!vault;
   const available = editing || creationAvailable;
   const previousMode = noteMode(vault?.encryptedNote);
-  const hasRecoveryData = previousMode !== 'none' || vault?.beneficiaries.some(row => row.encryptedShard !== '0x');
+  const hasRecoveryData = previousMode !== 'none' || Array.isArray(vault?.beneficiaries) && vault.beneficiaries.some(row => row?.encryptedShard && row.encryptedShard !== '0x');
   const [clockDraft, setClockDraft] = useState(() => ({ timing: timingFor(vault), beforeQuick: null }));
   const [previewStart] = useState(() => vault?.releaseVersion === 0 ? vault.lastActiveAt : vault?.blockTime ?? Math.floor(Date.now() / 1_000));
   const rowCounter = useRef(vault?.beneficiaries.length ?? 1);

@@ -135,6 +135,32 @@ function AppLink({ route, onNavigate, children, ...props }) {
   }} {...props}>{children}</a>;
 }
 
+
+class ViewErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(error) {
+    return { hasError: true, message: error?.message || 'Unable to display this view.' };
+  }
+  componentDidCatch() {}
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="panel" role="alert">
+          <h2>Couldn’t open this view</h2>
+          <p>{this.state.message}</p>
+          <button type="button" className="button" onClick={() => this.setState({ hasError: false, message: '' })}>
+            Try again
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   const [route, setRoute] = useState(() => readRoute(window.location));
   const [recentTxs, setRecentTxs] = useState(loadRecentTxs);
@@ -283,6 +309,7 @@ export default function App() {
   async function handleConnect() {
     try {
       await connectWallet();
+      if (walletAccount.current) setAccount(walletAccount.current);
       void refreshWalletNetwork();
       setNotice({ kind: 'success', text: 'Wallet connected.' });
     } catch (error) {
@@ -446,6 +473,7 @@ export default function App() {
     </header>
 
     <main className="shell main-content" id="main-content" tabIndex={-1}>
+      <ViewErrorBoundary key={`${route.view}-${editing ? 'edit' : 'main'}`}>
       {notice && !submissionIssue && <InlineMessage kind={notice.kind} className="tx-message" action={notice.kind !== 'loading' && <button className="icon-button" type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}><Icon name="close" size={16}/></button>}>
         {notice.title && <strong className="tx-title">{notice.title}</strong>}
         {notice.text}
@@ -477,6 +505,7 @@ export default function App() {
           graceSeconds={vault.graceSeconds ?? vault.gracePeriod ?? 0}
         />
       )}
+          </ViewErrorBoundary>
     </main>
 
     <footer className="shell footer">
