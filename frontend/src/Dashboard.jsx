@@ -299,6 +299,9 @@ export default function App() {
     try {
       const chainId = await switchVaultNetwork(walletAccount.current || undefined);
       setWalletChain(chainId);
+      if (!walletAccount.current) {
+        try { await connectWallet(); } catch {}
+      }
       setNotice({ kind: 'success', text: 'Base Sepolia selected.' });
     } catch (error) {
       setNotice({ kind: 'error', scope, text: describeTransactionError(error, { fallback: 'Couldn’t switch to Base Sepolia.' }) });

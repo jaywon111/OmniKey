@@ -3,7 +3,7 @@ import { redisCmd } from './_redis.js';
 const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const CRON_SECRET = process.env.CRON_SECRET || '';
 const RPC_URL = process.env.BASE_SEPOLIA_RPC_URL || 'https://sepolia.base.org';
-const VAULT_ADDRESS = (process.env.VAULT_CONTRACT_ADDRESS || '0x0f193B7DAbBF55229742a422f5e9Ab2256cFBF11').trim();
+const VAULT_ADDRESS = (process.env.VAULT_CONTRACT_ADDRESS || "0x0F6776A36F7040c9ecc7C0A9602Bc4aE9F0D4977").trim();
 const APP_URL = (process.env.APP_URL || 'https://omnikey-ten.vercel.app').replace(/\/+$/, '');
 const WARNING_THRESHOLD = Number(process.env.WARNING_THRESHOLD || 0.8);
 const VAULT_GETTER_SELECTOR = (process.env.VAULT_GETTER_SELECTOR || '0xa622ee7c').replace(/^0x/, '');
@@ -91,6 +91,7 @@ export default async function handler(req, res) {
     const summary = [];
 
     for (const vaultId of vaultIds) {
+      try {
       const chats = (await redisCmd('SMEMBERS', `omnikey:vault:${vaultId}:chats`)) || [];
       if (!chats.length) continue;
 
@@ -131,6 +132,9 @@ export default async function handler(req, res) {
 
       await redisCmd('SET', cycleSentKey, '1', 'EX', String(intervalSeconds + 604800));
       summary.push({ vaultId, pct, sent: true, recipients: chats.length });
+      } catch (vaultErr) {
+        summary.push({ vaultId, skipped: true, error: vaultErr?.message || 'vault check failed' });
+      }
     }
 
     return res.status(200).json({ ok: true, checked: vaultIds.length, summary });

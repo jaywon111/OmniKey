@@ -16,7 +16,6 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
   ];
   const noteStep = {
     passphrase: 'In Claim, enter the phrase privately and choose “Confirm vault & open note.” The note opens on your device.',
-    shards: 'To open the protected note, gather the required recovery shares from the same set and combine them on your device.',
     unknown: 'This note uses a format OmniKey can’t open. Ask the vault owner how to open it.',
     none: null,
   }[mode];
@@ -33,7 +32,7 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
     ...(noteStep ? [`${mode === 'passphrase' ? 3 : 4}. ${noteStep}`] : []),
     '',
     releaseVersion === 0 ? 'The owner can close this vault to recover remaining deposits.' : 'Reactive delivers the release to the vault, which pays the listed wallets. There is no separate claim transaction.',
-    'Exchange passphrases and recovery shares separately, in private.',
+    'Share any passphrase privately with the intended beneficiary.',
   ].join('\n');
   return { title, url, summary, schedule, vaultNetwork, watcherNetwork, text: `${summary}\n\n${url}` };
 }

@@ -107,7 +107,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   const needed = threshold ?? suggestedThreshold(beneficiaries.length);
   const review = reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phrase, noteChoice, previousMode, note, prepared, sharesSaved });
   const locked = busy || !!working;
-  const submitLabel = working === 'shares' ? 'Making recovery cards…' : working === 'save' ? 'Preparing your plan…' : locked ? 'Please wait…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault';
+  const submitLabel = working === 'save' ? 'Preparing your plan…' : locked ? 'Please wait…' : editing ? 'Save changes' : account ? 'Create vault' : 'Connect & create vault';
   const saveButton = { formId, needsBase, onSwitchNetwork, locked, available, submitLabel, txAction: editing ? 'updateVaultConfig' : 'createVault' };
   const formError = error || submissionIssue?.text;
 
@@ -129,14 +129,12 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
   }
 
   function updateRow(key, field, value) {
-    if (field === 'account') invalidateShares();
     setBeneficiaries(rows => rows.map(row => row.key === key ? { ...row, [field]: value } : row));
   }
 
   function updatePeople(update) {
     setBeneficiaries(update);
     setThreshold(null);
-    invalidateShares();
   }
 
   function distributeShares() {
