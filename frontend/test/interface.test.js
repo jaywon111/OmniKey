@@ -47,6 +47,7 @@ test('private cards suggest a threshold from the recipients and need one saved k
   const people = [beneficiary, '0x2222222222222222222222222222222222222222', '0x3333333333333333333333333333333333333333']
     .map((account, i) => ({ account, share: i ? '33.33' : '33.34' }));
   const split = { ...draft, noteChoice: 'shards', note: 'A private note', beneficiaries: people, sharesSaved: true };
+  assert.match(reviewDraft({ ...split, prepared: {} }).issue.text, /recovery cards/);
   assert.match(reviewDraft({ ...split, prepared: { shares: ['one', 'two'] } }).issue.text, /recovery cards/);
   const prepared = { shares: ['one', 'two', 'three'] };
   assert.match(reviewDraft({ ...split, prepared, sharesSaved: false }).issue.text, /saved each share/);
@@ -92,7 +93,8 @@ test('the shareable summary has network, rules, and next steps without handing o
   assert.match(card.text, /Check-in every: 1 minute/);
   assert.match(card.text, /Grace buffer: 30 seconds/);
   assert.match(card.text, /Check claim ticket #103/);
-  assert.match(card.text, /required recovery shares from the same set/);
+  assert.match(card.text, /\n1\. Open the link[\s\S]*\n2\. Check claim ticket #103[\s\S]*\n3\. If you received a vault passphrase/);
+  assert.doesNotMatch(card.summary, /recovery shares|shards/i);
   assert.match(card.text, /no separate claim transaction/);
   assert.doesNotMatch(card.text, /PRIVATE-FRAGMENT|private-shard|secret words|secret share|sensitive|0x0000/);
 });

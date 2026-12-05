@@ -17,6 +17,16 @@ test('release becomes eligible on Base at the end of the saved check-in and grac
   assert.equal(read({ blockTime: 1060, graceSeconds: 0 }).canRequest, true);
 });
 
+test('owner controls stop at the confirmed deadline and stay hidden after settlement or closure', () => {
+  assert.equal(read({ blockTime: 1048, status: 1 }).canManage, true);
+  assert.equal(read({ blockTime: 1089 }).canManage, true);
+  assert.equal(read({ blockTime: 1090 }).canManage, false);
+  assert.equal(read({ blockTime: 1060, graceSeconds: 0 }).canManage, false);
+  assert.equal(read({ blockTime: 1090, releaseVersion: 0 }).canManage, false);
+  assert.equal(read({ blockTime: 1090, settlementRequested: true }).canManage, false);
+  for (const status of [2, 3, 4]) assert.equal(read({ status }).canManage, false);
+});
+
 test('the 80% alert uses the confirmed clock independently of a recorded Base warning', () => {
   assert.equal(read({ blockTime: 1047 }).warningVisible, false);
   const atWarning = read({ blockTime: 1048 });

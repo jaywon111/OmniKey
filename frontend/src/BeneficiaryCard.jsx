@@ -54,7 +54,7 @@ export default function BeneficiaryCard({ vault, index = null, ticket = '' }) {
         <Button icon="copy" onClick={() => copyDetails('Beneficiary details copied.')}>Copy details</Button>
         <Button icon="send" variant="primary" onClick={shareSummary}>Share summary</Button>
       </div>
-      <p className="microcopy">Share the vault link and instructions. Send passphrases or recovery shares separately, in private.</p>
+      <p className="microcopy">Share the vault link and instructions. Send any passphrase separately, in private.</p>
       <div className="share-feedback" role="status">{notice}</div>
       {manualCopy ? <textarea rows={8} className="copy-details" readOnly aria-label="Shareable summary" value={text} onFocus={event => event.currentTarget.select()}/>
         : <Disclosure title="Preview summary" className="disclosure--compact card-preview"><pre>{summary}</pre><a className="receipt-link" href={url}>Open Claim <Icon name="upRight" size={15}/></a></Disclosure>}

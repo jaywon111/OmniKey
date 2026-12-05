@@ -5,6 +5,7 @@ import { getAddress, ZeroHash } from 'ethers';
 import { CHAINS, LEGACY_DEPLOYMENT, deploymentFor } from './config';
 import { creationFromReceipt, describeTransactionError, resolveCreationFromTxHash, getVaultSigner, mintedTickets, readVault, readWalletChainId, submitVaultAction, submitVaultCreation, switchVaultNetwork, toUserError, vaultFor } from './chain';
 import { UserInputError, isTerminal, readRoute, routeUrl } from './model';
+import { vaultReleaseState } from './release.js';
 import { Button, Disclosure, Icon, InlineMessage, Mark, PageHeader, WalletProgress } from './ui';
 import Setup from './Setup';
 import VaultView, { TechnicalDrawer } from './Vault';
@@ -185,6 +186,7 @@ export default function App() {
   const walletRequest = useRef(null);
   const walletAccount = useRef('');
   const accountRevision = useRef(0);
+  const chainRevision = useRef(0);
   // Unqualified links shared before the cutover still open the original plan.
   const deployment = deploymentFor(route.contractAddress || (route.id ? LEGACY_DEPLOYMENT?.baseSepolia.vaultAddress : undefined));
   const contractAddress = deployment?.baseSepolia.vaultAddress;
@@ -193,7 +195,8 @@ export default function App() {
   const creationAvailable = true;
   const [load, refresh] = useVault(route.id, contractAddress, route.view !== 'setup');
   const vault = load.vault;
-  const editing = route.view === 'vault' && !!vault && editId === route.id && !isTerminal(vault) && (!account || account === vault.owner);
+  const release = vault ? vaultReleaseState(vault) : null;
+  const editing = route.view === 'vault' && release?.canManage === true && editId === route.id && (!account || account === vault?.owner);
 
   const watcher = useWatcherStatus(vault?.id, vault?.contractAddress,
     Boolean(vault && !editing && route.view !== 'setup' && vault.releaseVersion === 1), { poll: Boolean(vault && !isTerminal(vault)) });
@@ -215,32 +218,58 @@ export default function App() {
     };
   }, []);
 
+  const refreshWalletNetwork = useCallback(async () => {
+    const ethereum = window.ethereum;
+    const revision = ++chainRevision.current;
+    try {
+      const id = await readWalletChainId();
+      if (revision === chainRevision.current && ethereum === window.ethereum) setWalletChain(id);
+    } catch { /* The next action checks again before it sends. */ }
+  }, []);
+
+  const refreshWalletAccount = useCallback(async (ethereum, keepOnEmpty = false) => {
+    if (!ethereum?.request || ethereum !== window.ethereum || walletRequest.current) return;
+    const revision = ++accountRevision.current;
+    try {
+      const next = accountFrom(await ethereum.request({ method: 'eth_accounts' }));
+      if (revision !== accountRevision.current || ethereum !== window.ethereum || walletRequest.current) return;
+      if (!next && (keepOnEmpty || switchLock.current)) return;
+      walletAccount.current = next;
+      setAccount(next);
+    } catch { /* Keep the last address until the wallet reports a change. */ }
+  }, []);
+
   useEffect(() => {
     const ethereum = walletProvider;
     if (!ethereum?.request) return;
     let listening = true;
-    let chainRevision = 0;
+    const current = () => listening && ethereum === window.ethereum;
     const updateAccount = accounts => {
+      if (!current()) return;
       accountRevision.current += 1;
-      if (!listening) return;
       const next = accountFrom(accounts);
-      if (!next && walletAccount.current) return;
+      // Some wallets briefly expose no accounts while switching chains.
+      if (!next && (switchLock.current || walletRequest.current)) return;
       walletAccount.current = next;
       setAccount(next);
     };
     const updateChain = chain => {
-      chainRevision += 1;
+      if (!current()) return;
+      chainRevision.current += 1;
       const id = Number(chain);
-      if (listening) setWalletChain(Number.isSafeInteger(id) && id > 0 ? id : null);
+      setWalletChain(Number.isSafeInteger(id) && id > 0 ? id : null);
     };
-    const disconnected = () => { updateAccount([]); updateChain(null); };
+    const disconnected = () => {
+      if (!current() || switchLock.current) return;
+      accountRevision.current += 1;
+      walletAccount.current = '';
+      setAccount('');
+      updateChain(null);
+    };
     const readWallet = () => {
-      if (ethereum !== window.ethereum) return;
-      const accountRead = ++accountRevision.current;
-      const chainRead = ++chainRevision;
-      if (!walletRequest.current) Promise.resolve().then(() => ethereum.request({ method: 'eth_accounts' }))
-        .then(accounts => { if (accountRead === accountRevision.current && !walletRequest.current) updateAccount(accounts); }).catch(() => {});
-      readWalletChainId().then(id => { if (chainRead === chainRevision) updateChain(id); }).catch(() => {});
+      if (!current()) return;
+      void refreshWalletAccount(ethereum, switchLock.current);
+      void refreshWalletNetwork();
     };
     ethereum.on?.('accountsChanged', updateAccount);
     ethereum.on?.('chainChanged', updateChain);
@@ -254,7 +283,7 @@ export default function App() {
       ethereum.removeListener?.('chainChanged', updateChain);
       ethereum.removeListener?.('disconnect', disconnected);
     };
-  }, [walletProvider]);
+  }, [walletProvider, refreshWalletAccount, refreshWalletNetwork]);
 
   function navigate(view, { id = route.id, person = null, ticket = '', keepNotice = false, scroll = true,
     contractAddress: target = contractAddress ?? route.contractAddress } = {}) {
@@ -302,14 +331,9 @@ export default function App() {
     finally { clearTimeout(timer); setConnecting(false); }
   }
 
-  async function refreshWalletNetwork() {
-    try { setWalletChain(await readWalletChainId()); } catch { /* The next action checks again before it sends. */ }
-  }
-
   async function handleConnect() {
     try {
       await connectWallet();
-      if (walletAccount.current) setAccount(walletAccount.current);
       void refreshWalletNetwork();
       setNotice({ kind: 'success', text: 'Wallet connected.' });
     } catch (error) {
@@ -318,22 +342,31 @@ export default function App() {
   }
 
   async function handleSwitchNetwork() {
-    if (switchLock.current || txLock.current || resolutionLock.current || connecting) return;
+    if (switchLock.current || txLock.current || resolutionLock.current || walletRequest.current || connecting) return;
+    const ethereum = window.ethereum;
     switchLock.current = true;
     setSwitching(true);
+    let keepAccount = false;
     const scope = route.view === 'setup' || editing ? 'setup' : undefined;
     setNotice({ kind: 'loading', text: 'Confirm the switch to Base Sepolia in your wallet.' });
     try {
       const chainId = await switchVaultNetwork(walletAccount.current || undefined);
+      if (ethereum !== window.ethereum) throw new UserInputError('The wallet changed. Connect the wallet you want to use.');
+      chainRevision.current += 1;
       setWalletChain(chainId);
-      if (!walletAccount.current) {
-        try { await connectWallet(); } catch {}
-      }
+      keepAccount = true;
       setNotice({ kind: 'success', text: 'Base Sepolia selected.' });
     } catch (error) {
+      keepAccount = error?.code === 'WALLET_DISCONNECTED';
       setNotice({ kind: 'error', scope, text: describeTransactionError(error, { fallback: 'Couldn’t switch to Base Sepolia.' }) });
       void refreshWalletNetwork();
-    } finally { setSwitching(false); switchLock.current = false; }
+    } finally {
+      switchLock.current = false;
+      setSwitching(false);
+      const currentProvider = window.ethereum;
+      if (currentProvider !== ethereum) setWalletProvider(currentProvider);
+      void refreshWalletAccount(currentProvider, currentProvider === ethereum && keepAccount);
+    }
   }
 
   async function runTx({ send, success, after, action, scope, vaultAddress = contractAddress, fallback = 'We couldn’t send that transaction.' }) {
@@ -347,6 +380,7 @@ export default function App() {
     let hash, receipt;
     try {
       const signer = await getVaultSigner(await connectWallet(), { switchNetwork: false });
+      chainRevision.current += 1;
       setWalletChain(CHAINS.baseSepolia.chainId);
       const response = await send(signer, vaultFor(signer, vaultAddress));
       hash = response.hash;
@@ -382,7 +416,7 @@ export default function App() {
   }
 
   function save(fields, currentVault) {
-    if (!currentVault && !creationAvailable) return false;
+    if (currentVault ? !vaultReleaseState(currentVault).canManage : !creationAvailable) return false;
     const { interval, grace, passphraseHash = ZeroHash, encryptedNote, sweep, accounts, shares, shards } = fields;
     return runTx({
       vaultAddress: currentVault?.contractAddress ?? CHAINS.baseSepolia.vaultAddress,
@@ -447,6 +481,7 @@ export default function App() {
   const walletBusy = connecting || switching || busy || Boolean(resolvingTx);
   const needsBase = Boolean(account) && walletChain !== null && walletChain !== CHAINS.baseSepolia.chainId;
   const locked = walletBusy || (vault && load.kind !== 'ready');
+  const showVaultExtras = route.view === 'vault' && !editing && release?.canManage;
   const submissionIssue = notice?.scope === 'setup' && ['warning', 'error'].includes(notice.kind) && (route.view === 'setup' || editing) ? notice : null;
   const unsupportedLink = Boolean(route.id && !deployment);
   const unresolvedNotice = notice?.hash && recentTxs.find(entry => entry.hash === notice.hash && entry.action === 'createVault' && !entry.vaultId);
@@ -466,7 +501,7 @@ export default function App() {
         <div className="wallet-area">
           <span className="network-context"><i aria-hidden="true"/> Test network</span>
           {needsBase ? <Button icon="wallet" className="connect-button network-switch" onClick={handleSwitchNetwork} disabled={walletBusy} aria-label="Switch to Base Sepolia">{switching ? 'Switching…' : 'Switch network'}</Button>
-            : account ? <span className="wallet-connected wallet-badge" role="status" title={account}><Icon name="check" size={16}/><span>{account.slice(0, 6)}…{account.slice(-4)}</span></span>
+            : account ? <span className="wallet-connected wallet-badge" role="status" title={account}><Icon name="check" size={16}/>{`${account.slice(0, 6)}…${account.slice(-4)}`}</span>
               : <Button icon="wallet" className="connect-button" onClick={handleConnect} disabled={walletBusy}>{connecting ? 'Connecting…' : 'Connect wallet'}</Button>}
         </div>
       </div>
@@ -491,20 +526,11 @@ export default function App() {
       {route.view === 'beneficiary' && <BeneficiaryView id={route.id} watcher={watcher} person={route.person} ticket={route.ticket} tickets={receiptTickets[`${contractAddress}/${route.id}`] || []} vault={vault} load={load} refresh={refresh} onOpen={openVault} onSelect={person => navigate('beneficiary', { person, scroll: false })} account={account} runTx={runTx} busy={locked} unsupportedLink={unsupportedLink}/>}
       <WalletActivity entries={recentTxs} resolving={resolvingTx || (busy ? 'busy' : '')} onResolve={handleResolveRecentTx}
         onOpen={entry => navigate('vault', { id: entry.vaultId, contractAddress: entry.vaultAddress || CHAINS.baseSepolia.vaultAddress })}/>
-      {route.id && vault && (
-        <AlertReminders
-          vaultId={route.id}
-          intervalSeconds={vault.intervalSeconds ?? vault.checkInInterval ?? 0}
-          graceSeconds={vault.graceSeconds ?? vault.gracePeriod ?? 0}
-        />
-      )}
-      {route.id && vault && (
-        <VaultSharePass
-          vaultId={route.id}
-          intervalSeconds={vault.intervalSeconds ?? vault.checkInInterval ?? 0}
-          graceSeconds={vault.graceSeconds ?? vault.gracePeriod ?? 0}
-        />
-      )}
+      {showVaultExtras && vault && <>
+        {vault.releaseVersion === 1 && <AlertReminders vaultId={route.id} intervalSeconds={vault.intervalSeconds} graceSeconds={vault.graceSeconds}/>}
+        <VaultSharePass vaultId={route.id} intervalSeconds={vault.intervalSeconds} graceSeconds={vault.graceSeconds}
+          statusLabel={release.kind === 'grace' ? 'Grace buffer' : release.warningVisible ? '80% warning' : 'Active'}/>
+      </>}
           </ViewErrorBoundary>
     </main>
 

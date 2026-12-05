@@ -2,7 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { readTicket, toUserError, verifyVaultPassphrase } from './chain';
 import { parseId, percent } from './model';
 import { normalizePassphrase } from './passphrase';
-import { decryptPassphraseNote, noteMode } from './recovery';
+import { decryptPassphraseNote, decryptShardNote, noteMode } from './recovery';
 import { vaultReleaseState } from './release.js';
 import { Button, FactList, Icon, InlineMessage, PageHeader, PassphraseField, SectionHeader, Time, VaultLookup } from './ui';
 import BeneficiaryCard from './BeneficiaryCard';
@@ -59,7 +59,7 @@ function TicketStatus({ vault, person, initialTicket, onVerified, revision }) {
   }, [revision, value, check]);
 
   return <section className="claim-section">
-    <SectionHeader title="Claim ticket">A ticket records which wallet is listed. It can’t be transferred or used to withdraw funds.</SectionHeader>
+    <SectionHeader title="2. Check your claim ticket">A ticket records which wallet is listed. It can’t be transferred or used to withdraw funds.</SectionHeader>
     <form onSubmit={e => { e.preventDefault(); void check(value); }} noValidate>
       <label htmlFor={label} className="field-label">Ticket number</label>
       <div className="lookup-input"><input id={label} inputMode="numeric" maxLength={78} placeholder="If you received one" value={value} onChange={e => { attempt.current += 1; setValue(e.target.value); onVerified(''); setState({ kind: 'idle' }); }}/><Button type="submit" disabled={state.kind === 'loading'}>Check ticket</Button></div>
@@ -87,6 +87,7 @@ function Recovery({ vault }) {
     try {
       setPrivateNote(await decrypt());
       if (mode === 'passphrase') setPhrase('');
+      if (mode === 'shards') setShares('');
       setLocal({ kind: 'success', text: 'Note opened on this device.' });
     } catch (err) { setLocal({ kind: 'error', text: err.message || 'The note could not be opened.' }); }
   }
@@ -127,7 +128,7 @@ function Recovery({ vault }) {
 
   return <>
     <section className="claim-section">
-      <SectionHeader title="Vault passphrase">Use the phrase the owner shared to confirm this vault. It doesn’t release funds.</SectionHeader>
+      <SectionHeader title="3. Confirm with a passphrase">Use the phrase the owner shared to confirm this vault. It doesn’t release funds.</SectionHeader>
       <form onSubmit={confirmPhrase}>
         <PassphraseField label="Passphrase" value={phrase} onChange={e => {
           setPhrase(e.target.value);
@@ -142,9 +143,19 @@ function Recovery({ vault }) {
       {verification.kind !== 'idle' && <InlineMessage kind={verification.kind}>{verification.text}</InlineMessage>}
     </section>
     <section className="claim-section">
-      <SectionHeader title="Private note">{mode === 'passphrase' ? 'The passphrase above also opens this note.' : mode === 'none' ? 'No private note was left for this vault.' : undefined}</SectionHeader>
+      <SectionHeader title="4. Open the private note">{mode === 'passphrase' ? 'The passphrase above also opens this note.' : mode === 'none' ? 'No private note was left for this vault.' : mode === 'shards' ? 'Use the private shares the owner sent for this note. Never enter your wallet keys or recovery words.' : undefined}</SectionHeader>
       {mode === 'unknown' && <InlineMessage>OmniKey can’t open this note’s format. Ask the vault owner for instructions.</InlineMessage>}
-      
+      {mode === 'shards' && <form onSubmit={event => {
+        event.preventDefault();
+        const keys = shares.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+        void openNote(() => decryptShardNote(vault.encryptedNote, keys));
+      }}>
+        <fieldset className="form-fields" disabled={opening}>
+          <div className="field"><label htmlFor={`${id}-shares`}>Private keys</label><textarea id={`${id}-shares`} rows={3} maxLength={8_000} value={shares} autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="Paste one key per line" onChange={event => { setShares(event.target.value); setPrivateNote(null); setLocal({ kind: 'idle' }); }}/></div>
+          <div className="field"><label htmlFor={`${id}-key-files`}>Or add the saved key files</label><input id={`${id}-key-files`} type="file" accept="text/plain,.txt" multiple onChange={importFiles}/></div>
+          <div className="note-open"><Button type="submit" icon="lock" disabled={!shares.trim() || opening}>{opening ? 'Opening note…' : 'Open private note'}</Button></div>
+        </fieldset>
+      </form>}
       {local.kind !== 'idle' && <InlineMessage kind={local.kind}>{local.text}</InlineMessage>}
       {privateNote !== null && <div className="opened-note"><div className="minor-label"><Icon name="lock" size={16}/> Open on this device</div><pre>{privateNote}</pre><Button variant="quiet" onClick={() => { setPrivateNote(null); setPhrase(''); setShares(''); setLocal({ kind: 'idle' }); }}>Hide & clear</Button></div>}
     </section>
@@ -185,7 +196,7 @@ function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, 
   return <div className="claim-grid">
     <div className="claim-body">
       <ClaimProgress vault={vault} release={release} runTx={runTx} locked={busy || stale || refreshing} refresh={refreshClaim} refreshing={refreshing}/>
-      <div className="field claim-person-select"><label htmlFor="beneficiary-slot">Beneficiary</label>
+      <div className="field claim-person-select"><label htmlFor="beneficiary-slot">1. Choose a beneficiary</label>
         <select id="beneficiary-slot" value={index} onChange={e => onSelect(Number(e.target.value))}>{vault.beneficiaries.map((row, i) => <option key={i} value={i}>Person {i + 1} · {percent(row.shareBps)} share</option>)}</select>
         {account && account !== person.account && <small>This share is listed for a different wallet than the one you connected.</small>}
       </div>
@@ -200,12 +211,13 @@ function BeneficiaryDetails({ vault, index, ticket, tickets, onSelect, account, 
 const claimSteps = [
   ['Open the vault', 'Use the shared link, or enter the vault number.'],
   ['Check your ticket', 'If you received a ticket number, check which wallet it belongs to.'],
-  ['Open a private note', 'If the owner left one, use the passphrase or recovery shares they sent you.'],
+  ['Confirm the vault and open a note', 'Use the passphrase or private instructions the owner gave you.'],
 ];
 
 export default function BeneficiaryView({ id, person, ticket, tickets, vault, load, refresh, onOpen, onSelect, account, runTx, busy, watcher, unsupportedLink }) {
-  const preferred = vault?.beneficiaries.findIndex(row => row.account === account) ?? -1;
-  const validPerson = vault?.beneficiaries[person ?? -1] ? person : null;
+  const people = Array.isArray(vault?.beneficiaries) ? vault.beneficiaries : [];
+  const preferred = people.findIndex(row => row?.account === account);
+  const validPerson = people[person ?? -1] ? person : null;
   const index = validPerson ?? Math.max(preferred, 0);
   return <>
     <PageHeader title={vault ? `Claim for Vault #${id}` : 'Beneficiary claim'} description={vault
@@ -218,12 +230,13 @@ export default function BeneficiaryView({ id, person, ticket, tickets, vault, lo
       <section className="claim-guide" aria-labelledby="claim-guide-title">
         <h2 id="claim-guide-title">What you can do in Claim</h2>
         <ol>{claimSteps.map(([title, description], index) => <li key={title}>
-          <span aria-hidden="true">0{index + 1}</span><div><strong>{title}</strong><p>{description}</p></div>
+          <span aria-hidden="true">{index + 1}.</span><div><strong>{title}</strong><p>{description}</p></div>
         </li>)}</ol>
       </section>
     </div> : <>
-      {person !== null && validPerson === null && <InlineMessage>The beneficiary in this link is no longer listed at that position. Confirm the current details with the vault owner.</InlineMessage>}
-      <BeneficiaryDetails key={`${vault.contractAddress}/${id}/${index}/${vault.beneficiaries[index]?.account}`} vault={vault} watcher={watcher} index={index} ticket={validPerson === null && person !== null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error' || load.kind === 'stale'} refresh={refresh} refreshing={load.kind === 'refreshing'}/>
+      {person != null && validPerson === null && <InlineMessage>The beneficiary in this link is no longer listed at that position. Confirm the current details with the vault owner.</InlineMessage>}
+      {people[index]?.account ? <BeneficiaryDetails key={`${vault.contractAddress}/${id}/${index}/${people[index].account}`} vault={vault} watcher={watcher} index={index} ticket={validPerson === null && person != null ? '' : ticket} tickets={tickets} onSelect={onSelect} account={account} runTx={runTx} busy={busy} stale={load.kind === 'error' || load.kind === 'stale'} refresh={refresh} refreshing={load.kind === 'refreshing'}/>
+        : <InlineMessage kind="error">We couldn’t read the beneficiaries for this vault. <Button variant="quiet" onClick={refresh}>Try again</Button></InlineMessage>}
       <div className="claim-switch"><VaultLookup key={id} onOpen={onOpen} heading="Open another vault" compact/></div>
     </>}
   </>;

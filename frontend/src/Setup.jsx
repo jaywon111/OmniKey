@@ -4,7 +4,7 @@ import {
 } from './model';
 import { CHAINS } from './config';
 import { reviewDraft, suggestedThreshold, toggleQuickTiming, validateNote } from './draft';
-import { decryptPassphraseNote, encryptPassphraseNote, encryptShareForBeneficiary, noteMode, prepareShardNote } from './recovery';
+import { decryptPassphraseNote, encryptPassphraseNote, noteMode, prepareShardNote } from './recovery';
 import { normalizePassphrase, vaultPassphraseHash } from './passphrase';
 import PrivateRecovery from './PrivateRecovery';
 import { Button, Disclosure, FactList, Icon, InlineMessage, PassphraseField, SectionHeader } from './ui';
@@ -69,24 +69,20 @@ function DraftSummary({ vault, review, button, summaryId, onReview }) {
   </aside>;
 }
 
-
-function toHexShard(value) {
-  if (typeof value === "string" && /^0x[0-9a-fA-F]*$/.test(value) && value.length % 2 === 0) {
-    return value;
-  }
-  const bytes = new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
-  return "0x" + Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
-}
-
 export default function Setup({ vault = null, onSave, busy, account, needsBase, onSwitchNetwork, submissionIssue, onResolveCreation, onDismissIssue, onCancel, creationAvailable }) {
   const editing = !!vault;
   const available = editing || creationAvailable;
   const previousMode = noteMode(vault?.encryptedNote);
-  const hasRecoveryData = previousMode !== 'none' || Array.isArray(vault?.beneficiaries) && vault.beneficiaries.some(row => row?.encryptedShard && row.encryptedShard !== '0x');
+  const savedPeople = Array.isArray(vault?.beneficiaries) ? vault.beneficiaries : [];
+  const hasRecoveryData = previousMode !== 'none' || savedPeople.some(row => row?.encryptedShard && row.encryptedShard !== '0x');
   const [clockDraft, setClockDraft] = useState(() => ({ timing: timingFor(vault), beforeQuick: null }));
-  const [previewStart] = useState(() => vault?.releaseVersion === 0 ? vault.lastActiveAt : vault?.blockTime ?? Math.floor(Date.now() / 1_000));
-  const rowCounter = useRef(vault?.beneficiaries.length ?? 1);
-  const [beneficiaries, setBeneficiaries] = useState(() => vault?.beneficiaries.map((row, key) => ({ key, account: row.account, share: String(row.shareBps / 100) })) ?? [{ key: 0, account: '', share: '100' }]);
+  const rowCounter = useRef(Math.max(savedPeople.length, 1));
+  const [beneficiaries, setBeneficiaries] = useState(() => {
+    const rows = savedPeople.flatMap((row, key) => row?.account && Number.isInteger(row.shareBps)
+      ? [{ key, account: row.account, share: String(row.shareBps / 100) }]
+      : []);
+    return rows.length ? rows : [{ key: 0, account: '', share: '100' }];
+  });
   const [deposit, setDeposit] = useState('');
   const [tokens, setTokens] = useState('');
   const [sweep, setSweep] = useState(vault?.sweepAllApproved ?? false);
@@ -113,7 +109,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
 
   useEffect(() => { if (formError) errorRef.current?.focus(); }, [formError, submissionIssue]);
 
-    function reviewSection(section, issueObj = null) {
+  function reviewSection(section, issueObj = null) {
     const target = document.getElementById(`${id}-${section}`);
     if (!target) return;
     if (target instanceof HTMLDetailsElement) target.open = true;
@@ -128,13 +124,35 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
     if (field instanceof HTMLElement) field.focus({ preventScroll: true });
   }
 
+  function invalidateShares() {
+    setPrepared(null);
+    setSharesSaved(false);
+    setShareError('');
+  }
+
+  async function makeShares() {
+    if (locked || noteChoice !== 'shards' || prepared) return;
+    setShareError('');
+    setWorking('shares');
+    try {
+      validateNote(note, 'shards');
+      const accounts = beneficiaries.map((row, index) => walletAddress(row.account, `wallet address for person ${index + 1}`));
+      if (new Set(accounts).size !== accounts.length) throw new Error('Use a different receiving wallet for each person who gets a key share.');
+      setPrepared(await prepareShardNote(note, needed, accounts.length));
+    } catch (err) {
+      setShareError(err.message || 'Couldn’t make the recovery cards.');
+    } finally { setWorking(''); }
+  }
+
   function updateRow(key, field, value) {
     setBeneficiaries(rows => rows.map(row => row.key === key ? { ...row, [field]: value } : row));
+    if (field === 'account') invalidateShares();
   }
 
   function updatePeople(update) {
     setBeneficiaries(update);
     setThreshold(null);
+    invalidateShares();
   }
 
   function distributeShares() {
@@ -143,11 +161,14 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
     setBeneficiaries(rows => rows.map((row, i) => ({ ...row, share: String((floor + (i < spare ? 1 : 0)) / 100) })));
   }
 
-    async function submit(event) {
+  async function submit(event) {
     event.preventDefault();
     if (locked || !available) return;
     if (needsBase) { await onSwitchNetwork(); return; }
-    if (!review.fields) { reviewSection(review.issue.section, review.issue); return; }
+    if (!review.fields) {
+      if (review.issue) reviewSection(review.issue.section, review.issue);
+      return;
+    }
     setError('');
     onDismissIssue();
     setWorking('save');
@@ -157,15 +178,23 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
       const passphraseHash = words ? vaultPassphraseHash(words) : undefined;
       let encryptedNote = '0x';
       if (noteChoice === 'keep') {
-        encryptedNote = vault.encryptedNote;
+        encryptedNote = vault?.encryptedNote ?? '0x';
         if (words && previousMode === 'passphrase') {
           // Don’t silently assign a new phrase that can’t open the retained note.
           try { await decryptPassphraseNote(encryptedNote, words); }
           catch { throw new Error('To keep the current note, use the phrase that opens it. To change the phrase, write a new note.'); }
         }
+      } else if (noteChoice === 'passphrase') {
+        encryptedNote = await encryptPassphraseNote(note, words);
+      } else if (noteChoice === 'shards') {
+        if (!prepared) throw new Error('Make the recovery cards before saving.');
+        encryptedNote = prepared.encryptedNote;
       }
-      if (noteChoice === 'passphrase') encryptedNote = await encryptPassphraseNote(note, words);
-      const shards = beneficiaries.map((row) => vault?.beneficiaries?.[row.key]?.encryptedShard || '0x');
+      // New key shares stay off-chain. Preserve existing payloads only for the same recipients.
+      const shards = accounts.map((recipient, i) => {
+        const original = savedPeople[beneficiaries[i]?.key];
+        return noteChoice === 'keep' && original?.account === recipient ? original.encryptedShard || '0x' : '0x';
+      });
       const saved = await onSave({ ...review.fields, passphraseHash, encryptedNote, sweep, shards });
       if (saved) { setPhrase(''); setNote(''); invalidateShares(); }
     } catch (err) {
@@ -188,7 +217,7 @@ export default function Setup({ vault = null, onSave, busy, account, needsBase, 
           </div>
           <TimingFields timing={timing} onChange={timing => setClockDraft({ timing, beforeQuick: null })}/>
           {review.timingIssue && <InlineMessage kind="error">{review.timingIssue.text}</InlineMessage>}
-</section>
+        </section>
 
         <section className="form-section" id={`${id}-beneficiaries`}>
           <SectionHeader title="Beneficiaries & shares" step="02">Ask each person for their wallet address. The shares must add up to 100%.</SectionHeader>

@@ -1,5 +1,4 @@
 import React, { useId, useState } from 'react';
-import { copyText } from './clipboard';
 import { noteByteLimit } from './draft';
 import { Button, Icon, InlineMessage, SectionHeader } from './ui';
 
@@ -14,27 +13,15 @@ function saveShare(share, person) {
 
 function PrivateShareCard({ share, index }) {
   const [feedback, setFeedback] = useState('');
-  const [reveal, setReveal] = useState(false);
   const person = index + 1;
   const title = `OmniKey private key share for person ${person}`;
-
-  async function copy(message) {
-    try {
-      await copyText(share);
-      setReveal(false);
-      setFeedback(message);
-    } catch {
-      setReveal(true);
-      setFeedback('Clipboard access is blocked. Select and copy this key, or save a file.');
-    }
-  }
 
   async function sharePrivately() {
     if (typeof navigator.share === 'function') {
       try { await navigator.share({ title, text: share }); setFeedback('Share handed off. Send it only to this person.'); return; }
       catch (error) { if (error.name === 'AbortError') return; }
     }
-    setFeedback('Use Share privately or Save file to hand off this share.');
+    setFeedback('Sharing isn’t available in this browser. Save the file and send it privately.');
   }
 
   return <li className="private-share-card">
@@ -44,7 +31,6 @@ function PrivateShareCard({ share, index }) {
       <Button icon="download" variant="quiet" aria-label={`Save key file for person ${person}`} onClick={() => saveShare(share, person)}>Save file</Button>
     </div>
     {feedback && <p className="share-feedback" role="status">{feedback}</p>}
-    {reveal && <textarea className="private-share-manual" readOnly rows={3} value={share} aria-label={title} onFocus={event => event.currentTarget.select()}/>}
   </li>;
 }
 
@@ -83,13 +69,13 @@ export default function PrivateRecovery({ sectionId, editing, hasRecoveryData, c
               {Array.from({ length: people - 1 }, (_, i) => i + 2).map(number => <option key={number} value={number}>{number} of {people} people</option>)}
             </select>
           </div>
-          <p className="share-rule">Each beneficiary gets a share encrypted for their wallet address and unlocked in the app. Any {needed} shares together reconstruct the note without manual hex-file juggling.</p>
+          <p className="share-rule">Any {needed} of these private keys can open the note together. The vault stores the encrypted note, not the keys.</p>
           <Button icon={prepared ? 'check' : 'lock'} onClick={makeCards} disabled={preparing || !!prepared}>{prepared ? 'Recovery cards ready' : preparing ? 'Making cards…' : 'Make recovery cards'}</Button>
           {error && <InlineMessage kind="error">{error}</InlineMessage>}
           {prepared && <>
-            <p className="microcopy">Each beneficiary unlocks their encrypted shard in-app when needed. Keep a backup only if you want an offline copy.</p>
+            <p className="microcopy">Send each person only their own key, in private. Save the files before creating or updating the vault.</p>
             <ol className="private-share-cards" aria-label="Private recovery cards">{prepared.shares.map((share, index) => <PrivateShareCard key={index} share={share} index={index}/>)}</ol>
-            <label className="check-field"><input type="checkbox" checked={sharesSaved} onChange={event => onSharesSaved(event.target.checked)}/><span>I’ve reviewed the split and encrypted beneficiary shares for this plan.</span></label>
+            <label className="check-field"><input type="checkbox" checked={sharesSaved} onChange={event => onSharesSaved(event.target.checked)}/><span>I’ve saved each key privately.</span></label>
           </>}
         </>}
       </div>}

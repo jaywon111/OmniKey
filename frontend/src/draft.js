@@ -63,7 +63,7 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
   const privateNote = check('note', () => {
     if (vault && noteChoice === 'keep' && previousMode === 'shards' && people.value) {
       const { accounts } = people.value;
-      if (accounts.length !== vault.beneficiaries.length || accounts.some((account, i) => account !== vault.beneficiaries[i].account)) {
+      if (!Array.isArray(vault.beneficiaries) || accounts.length !== vault.beneficiaries.length || accounts.some((account, i) => account !== vault.beneficiaries[i]?.account)) {
         throw new Error('The people holding shares have changed. Make a new set of keys or choose a different note option.');
       }
     }
@@ -73,7 +73,7 @@ export function reviewDraft({ vault, timing, beneficiaries, deposit, tokens, phr
       if (people.value && new Set(people.value.accounts).size !== beneficiaries.length) {
         throw new Error('Use a different receiving wallet for each person who gets a key share.');
       }
-      if (prepared?.shares.length !== beneficiaries.length || !sharesSaved) {
+      if (prepared?.shares?.length !== beneficiaries.length || !sharesSaved) {
         throw new Error('Make the recovery cards and confirm you’ve saved each share privately.');
       }
     }

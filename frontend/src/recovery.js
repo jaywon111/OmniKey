@@ -1,4 +1,4 @@
-import { normalizePassphrase } from './passphrase';
+import { normalizePassphrase } from './passphrase.js';
 // Version 1 binary envelope (encoded as 0x-prefixed hex):
 //   "OL" | version | mode | salt or share set ID (16 bytes) | [k | n] | IV (12 bytes)
 //   | AES-GCM ciphertext | tag (16 bytes)

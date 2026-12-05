@@ -51,6 +51,7 @@
 .vault-state .page-description { margin-block-start: 6px; }
 .vault-entry, .claim-entry { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr); gap: clamp(28px, 6vw, 88px); align-items: start; }
 .vault-entry { margin-block-start: 44px; padding-block-start: 30px; border-block-start: 1px solid var(--line); scroll-margin-block-start: 24px; }
+.vault-entry + .timeline-preview { margin-block-start: clamp(24px, 4vw, 44px); }
 .owned-section, .vault-entry .lookup { min-width: 0; }
 .owned-section > p { margin-block-start: 9px; }
 .owned-vault-list, .activity-list { list-style: none; margin: 12px 0 0; padding: 0; border-block-end: 1px solid var(--line); }

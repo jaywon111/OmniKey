@@ -14,11 +14,12 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
     ['Check-in every', durationText(intervalSeconds, 4)],
     ['Grace buffer', graceSeconds ? durationText(graceSeconds, 4) : 'None'],
   ];
-  const noteStep = {
-    passphrase: 'In Claim, enter the phrase privately and choose “Confirm vault & open note.” The note opens on your device.',
-    unknown: 'This note uses a format OmniKey can’t open. Ask the vault owner how to open it.',
-    none: null,
-  }[mode];
+  const steps = [
+    'Open the link to see the current plan and release status. Timing and shares may change after this summary is sent.',
+    publicTicket ? `Check claim ticket #${publicTicket} in OmniKey. It records a listed wallet; it does not withdraw funds.` : 'If you received a claim ticket number, check it in OmniKey. It records a listed wallet; it does not withdraw funds.',
+    mode === 'passphrase' ? 'In Claim, enter the phrase privately and choose “Confirm vault & open note.” The note opens on your device.' : 'If you received a vault passphrase, use it in Claim to confirm the vault.',
+    ...(mode === 'unknown' ? ['This note uses a format OmniKey can’t open. Ask the vault owner how to open it.'] : []),
+  ];
   const summary = [
     title,
     `Test networks: ${vaultNetwork} (vault) and ${watcherNetwork} (watcher).`,
@@ -26,10 +27,7 @@ export function beneficiaryHandoff(location, { id, contractAddress, releaseVersi
     ...schedule.map(([label, value]) => `${label}: ${value}`),
     `Each check-in restarts the clock. ${releaseVersion === 0 ? 'Automated release is unavailable for this vault.' : graceSeconds ? 'If a check-in is missed, the grace buffer comes next. Anyone can request release after it ends.' : 'With no grace buffer, anyone can request release once a check-in is due.'}`,
     '',
-    '1. Open the link to see the current plan and release status. Timing and shares may change after this summary is sent.',
-    publicTicket ? `2. Check claim ticket #${publicTicket} in OmniKey. It records a listed wallet; it does not withdraw funds.` : '2. If you received a claim ticket number, check it in OmniKey. It records a listed wallet; it does not withdraw funds.',
-    ...(mode === 'passphrase' ? [] : ['3. If you received a vault passphrase, use it in Claim to confirm the vault.']),
-    ...(noteStep ? [`${mode === 'passphrase' ? 3 : 4}. ${noteStep}`] : []),
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
     '',
     releaseVersion === 0 ? 'The owner can close this vault to recover remaining deposits.' : 'Reactive delivers the release to the vault, which pays the listed wallets. There is no separate claim transaction.',
     'Share any passphrase privately with the intended beneficiary.',
